@@ -18,7 +18,6 @@ public sealed record EmptyRequest : IClientRequest
 }
 public sealed record LoginPollRequest(string? LoginId) : IClientRequest;
 public sealed record TrainerCardSaveRequest(TrainerCardPreferences Card, bool OnlyIfMissing = false) : IClientRequest;
-public sealed record TrainerUidChoiceRequest(string? Uid, bool KeepGenerated, bool Confirmed) : IClientRequest;
 public sealed record TrainerVanityRequest([property: JsonRequired] string? Code) : IClientRequest;
 public sealed record SpeciesRequest(string Species) : IClientRequest;
 public sealed record PrizePurchaseRequest(string Species,

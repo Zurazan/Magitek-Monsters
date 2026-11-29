@@ -31,7 +31,7 @@ public static class ApiRequestContracts
         Post<EmptyRequest>("/api/auth/xivauth/start", true), Post<LoginPollRequest>("/api/auth/xivauth/poll"),
         new("PUT", "/api/trainer/card", typeof(TrainerCardSaveRequest)), Post<EmptyRequest>("/api/gifts/{receiptId}/seen", true),
         Post<EmptyRequest>("/api/gifts/{receiptId}/claim"),
-        Post<TrainerUidChoiceRequest>("/api/trainer/uid"), new("PUT", "/api/trainer/vanity", typeof(TrainerVanityRequest)),
+        new("PUT", "/api/trainer/vanity", typeof(TrainerVanityRequest)),
         Post<SpeciesRequest>("/api/trainer/starter"), Post<EmptyRequest>("/api/trainer/rest"), Post<PrizePurchaseRequest>("/api/prize-exchange/redeem"),
         Post<ShopPurchaseRequest>("/api/shop/buy"), Post<CollectionRewardRequest>("/api/collection-exchange/redeem"),
         Post<RewardPurchaseRequest>("/api/frontier/redeem"), Post<LegendaryPermitRequest>("/api/legendary/redeem"),

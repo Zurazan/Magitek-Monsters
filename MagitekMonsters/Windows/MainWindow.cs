@@ -460,7 +460,6 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.EndChild();
         ImGui.PopStyleVar();
         DrawPokemonSummary();
-        DrawUidChoicePrompt();
         DrawFriendPicker();
     }
 

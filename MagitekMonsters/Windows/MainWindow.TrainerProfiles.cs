@@ -26,8 +26,7 @@ public sealed partial class MainWindow
         frontierAchievementView = FrontierAchievementView.Next;
         frontierAchievementPage = 0;
         expandedFrontierAchievementId = null;
-        identityDraftOwner = uidPromptOwner = string.Empty;
-        requestUidPrompt = false;
+        identityDraftOwner = string.Empty;
         trainerProfiles.Clear();
         trainerCardOwner = string.Empty;
         trainerCardDraft = null;

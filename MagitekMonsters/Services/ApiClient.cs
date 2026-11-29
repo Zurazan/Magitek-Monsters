@@ -67,8 +67,6 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 
     public Task<TrainerSnapshotDto> GetMe(CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Get, "/api/me", null, true, cancellationToken);
-    public Task<JsonElement> ChooseTrainerUid(TrainerUidChoiceRequest request) =>
-        Send<JsonElement>(HttpMethod.Post, "/api/trainer/uid", request, true, default);
     public Task<JsonElement> SaveVanity(string? code) =>
         Send<JsonElement>(HttpMethod.Put, "/api/trainer/vanity", new TrainerVanityRequest(code), true, default);
     public Task<TrainerProfileDto> GetTrainerProfile(string trainerId, CancellationToken cancellationToken = default) =>
