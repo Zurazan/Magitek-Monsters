@@ -168,17 +168,27 @@ internal sealed class BattleMoveEffects
             (actors[slot], actors[other]) = (actors[other], actors[slot]);
             return;
         }
-        if (parts[1] is "switch" or "drag" or "replace" && parts.Length >= 5)
+        var reveal = parts[1] == "replace";
+        if (reveal && parts.Length >= 4 || parts[1] is "switch" or "drag" && parts.Length >= 5)
         {
             var details = value.Split(',', StringSplitOptions.TrimEntries);
             var level = 100;
             foreach (var part in details)
                 if (part.StartsWith('L') && int.TryParse(part.AsSpan(1), out var parsed)) { level = parsed; break; }
-            actors[slot] = new() { Ident = parts[2], Name = name, Species = details[0], Shiny = details.Contains("shiny"), Active = true,
-                Level = level, Gender = VisibleGender(details), Condition = parts[4] };
+            var health = parts.ElementAtOrDefault(4);
+            if (reveal && string.IsNullOrEmpty(health)) health = actor?.Condition;
+            var fainted = health?.EndsWith(" fnt", StringComparison.Ordinal) == true;
+            var incoming = new BattleCombatantDto
+            {
+                Ident = parts[2], Name = name, Species = details[0], Shiny = details.Contains("shiny"), Active = !fainted, Fainted = fainted,
+                Level = level, Gender = VisibleGender(details), Condition = health ?? "", TeraType = reveal ? actor?.TeraType ?? "" : "",
+            };
+            actors[slot] = incoming;
+            if (reveal && actor is not null && impact?[slot]?.Ident == actor.Ident) impact[slot] = incoming;
             return;
         }
-        if (actor is null || actor.Name != name) return;
+        // A disguise can give an active slot a different name in the log.
+        if (actor is null || parts[2].IndexOf(':') != 3 && actor.Name != name) return;
         if (parts[1] is "detailschange" or "-formechange" or "-terastallize")
         {
             var tera = parts[1] == "-terastallize";

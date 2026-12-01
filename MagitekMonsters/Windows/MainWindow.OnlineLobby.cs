@@ -36,8 +36,9 @@ public sealed partial class MainWindow
             : $"Rank {profile.Rank} / Highest rank reached / {end}", CompanionMuted);
         DrawProgressBar(next is int target ? Math.Clamp((profile.RankPoints - profile.CurrentRankStart) / (float)Math.Max(1, target - profile.CurrentRankStart), 0, 1) : 1, new Vector2(-1, 4 * CompanionScale), "", ExpBarBlue);
         ImGui.Spacing();
-        var work = ImGui.GetMainViewport().WorkSize;
-        ImGui.SetNextWindowSize(new Vector2(Math.Min(560 * CompanionScale, work.X * .9f), Math.Min(520 * CompanionScale, work.Y * .85f)), ImGuiCond.Appearing);
+        if (!ImGui.IsPopupOpen("Online season details")) return;
+        var work = ImGui.GetWindowViewport().WorkSize;
+        ImGui.SetNextWindowSize(new Vector2(Math.Min(560 * CompanionScale, work.X * .9f), Math.Min(520 * CompanionScale, work.Y * .85f)), ImGuiCond.Always);
         if (ImGui.BeginPopup("Online season details"))
         { ImGui.PushTextWrapPos(0); DrawCompanionOnlineHeader(profile); ImGui.PopTextWrapPos(); ImGui.EndPopup(); }
     }
