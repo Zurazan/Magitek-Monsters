@@ -1346,7 +1346,7 @@ public sealed partial class MainWindow : Window, IDisposable
         selectedPokedexSpecies = null;
         habitat = null;
         battle = null;
-        eventBattleId = string.Empty;
+        eventBattleId = sanctuaryCaptureBattleId = string.Empty;
         ResetTrading();
         ResetFriends();
         pvpStatus = null;

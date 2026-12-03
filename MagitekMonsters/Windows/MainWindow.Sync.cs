@@ -202,8 +202,12 @@ public sealed partial class MainWindow
     private void ApplyBattleResponse(BattleSnapshotDto next, string? choice = null)
     {
         if (LiveStateOrder.IsOlder(next, battle)) return;
-        if (next.Id != battle?.Id) eventBattleId = string.Empty;
-        if (next.Kind == "wild" && trainer?.ActiveEncounter is { } encounter && encounter.Id == next.Id && IsEventEncounter(encounter)) eventBattleId = next.Id;
+        if (next.Id != battle?.Id) eventBattleId = sanctuaryCaptureBattleId = string.Empty;
+        if (next.Kind == "wild" && trainer?.ActiveEncounter is { } encounter && encounter.Id == next.Id)
+        {
+            if (IsEventEncounter(encounter)) eventBattleId = next.Id;
+            else if (encounter.HabitatId.StartsWith("legendary-", StringComparison.Ordinal)) sanctuaryCaptureBattleId = next.Id;
+        }
         battle = next;
         refreshState.Acknowledge(next.Id, next.Revision, choice is not null);
         if (trainer is null) return;

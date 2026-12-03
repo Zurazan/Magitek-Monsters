@@ -22,12 +22,25 @@ public sealed partial class MainWindow
     private string? resultMoveOutcome;
     private bool requestResultEvolution;
     private string eventBattleId = string.Empty;
+    private string sanctuaryCaptureBattleId = string.Empty;
 
     private static bool IsEventEncounter(EncounterDto encounter) => encounter.HabitatId.StartsWith("event:", StringComparison.Ordinal)
         || encounter.Pokemon.Source == "recurring-event";
 
     private bool IsEventBattle(BattleSnapshotDto current) => current.Id.Length > 0 && (eventBattleId == current.Id
         || current.Kind == "wild" && trainer?.ActiveEncounter is { } encounter && encounter.Id == current.Id && IsEventEncounter(encounter));
+
+    private (int? Section, string Label) BattleResultDestination(BattleSnapshotDto current)
+    {
+        if (IsEventBattle(current) || mainSection == 10 && current is { Kind: "trainer", OpponentId: "legendary-zarude" })
+            return (10, "Return to Events");
+        if (current.Kind == "trainer" && current.OpponentId.StartsWith("legendary-", StringComparison.Ordinal)
+            || current.Kind == "wild" && current.Id.Length > 0 && current.Id == sanctuaryCaptureBattleId)
+            return (9, "Return to Sanctuaries");
+        if (current.Kind == "wild") return (null, "Continue adventuring");
+        if (current.FrontierId is not null) return (8, "Return to Frontier");
+        return (null, current.LeagueId is not null ? "Return to League" : "Return to challengers");
+    }
 
     private void AcknowledgeBattleResultTrainer(BattleSnapshotDto? covered)
     {
@@ -277,7 +290,7 @@ public sealed partial class MainWindow
 
     private void DrawBattleResultFooter(BattleSnapshotDto current, OpponentDto? rematch, bool footerInline, bool partyActionsInline)
     {
-        var label = IsEventBattle(current) ? "Return to Events" : current.Kind == "wild" ? "Continue adventuring" : current.FrontierId is not null ? "Return to Frontier" : current.LeagueId is not null ? "Return to League" : "Return to challengers";
+        var (_, label) = BattleResultDestination(current);
         var scale = CompanionScale;
         ImGui.BeginDisabled(busy);
         var width = ImGui.GetContentRegionAvail().X;
@@ -305,7 +318,7 @@ public sealed partial class MainWindow
     private async Task ReturnFromBattle()
     {
         var current = battle;
-        var returnToEvents = current is not null && IsEventBattle(current);
+        var section = current is null ? null : BattleResultDestination(current).Section;
         if (current is null || trainer is null || current.Status == "active" || current.Revision is null || resultTrainerBattle != current.Id
             || resultTrainerRevision != current.Revision || !RegionalLeaguePresentation.ResultReady(current, trainer.LeagueRun))
             await InSession(RefreshTrainer());
@@ -316,9 +329,9 @@ public sealed partial class MainWindow
             return;
         }
         battle = null;
-        eventBattleId = string.Empty;
-        if (returnToEvents) mainSection = 10;
-        else if (current?.FrontierId is not null) OpenFrontier();
+        eventBattleId = sanctuaryCaptureBattleId = string.Empty;
+        if (section == 8) OpenFrontier();
+        else if (section is int destination) mainSection = destination;
         SetStatus("Battle results closed.", quiet: true);
     }
 
