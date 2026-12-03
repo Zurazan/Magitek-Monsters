@@ -122,7 +122,7 @@ public sealed partial class MainWindow
         if (busy || (!storageSelecting && !ImGui.GetIO().KeyShift) || pokemon.FusionHostId.Length > 0 || pokemon.TradeLockId is not null)
             return;
         storageSelecting = true;
-        if (!storageSelection.Remove(pokemon.Id)) StorageBrowser.Select(storageSelection, [pokemon]);
+        if (!storageSelection.Remove(pokemon.Id)) StorageBrowser.Select(storageSelection, [pokemon], plugin.Api.StorageBatchLimit);
     }
 
     private void DrawStorageInspectorHeader(PokemonDto pokemon)

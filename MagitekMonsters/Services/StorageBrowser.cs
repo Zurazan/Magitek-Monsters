@@ -76,11 +76,11 @@ public static class StorageBrowser
         selected.IntersectWith(eligible);
     }
 
-    public static void Select(HashSet<string> selected, IEnumerable<PokemonDto> candidates)
+    public static void Select(HashSet<string> selected, IEnumerable<PokemonDto> candidates, int maximum = StorageLimits.MaximumBatch)
     {
         foreach (var pokemon in candidates.Where(pokemon => pokemon.PartySlot is null && pokemon.FusionHostId.Length == 0 && pokemon.TradeLockId is null))
         {
-            if (selected.Count >= StorageLimits.MaximumBatch) break;
+            if (selected.Count >= maximum) break;
             selected.Add(pokemon.Id);
         }
     }

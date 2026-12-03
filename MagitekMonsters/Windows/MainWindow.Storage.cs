@@ -99,18 +99,24 @@ public sealed partial class MainWindow
         }
         if (!storageSelecting) return;
         ImGui.BeginDisabled(busy);
-        if (StorageView.Box > 0 && DrawAccentSmallButton("Select box", CompanionAccent)) StorageBrowser.Select(storageSelection, filtered);
-        var selectLabel = filtered.Count > StorageLimits.MaximumBatch ? "Select matches (max 100)" : "Select all matches";
-        if (StorageView.Box == 0 && DrawAccentSmallButton(selectLabel, CompanionAccent)) StorageBrowser.Select(storageSelection, filtered);
+        var maximum = plugin.Api.StorageBatchLimit;
+        if (StorageView.Box > 0 && DrawAccentSmallButton("Select box", CompanionAccent)) StorageBrowser.Select(storageSelection, filtered, maximum);
+        var selectLabel = filtered.Count > maximum ? $"Select matches (max {maximum:N0})" : "Select all matches";
+        if (StorageView.Box == 0 && DrawAccentSmallButton(selectLabel, CompanionAccent)) StorageBrowser.Select(storageSelection, filtered, maximum);
         StorageSameLine(right, ImGui.CalcTextSize("Clear selection").X + 2 * ImGui.GetStyle().FramePadding.X);
         if (DrawAccentSmallButton("Clear selection", CompanionMuted)) storageSelection.Clear();
         ImGui.EndDisabled();
         var (selected, hidden) = GetStorageSelection(filtered);
-        var selectionLabel = $"{selected.Count}/{StorageLimits.MaximumBatch} selected{(hidden > 0 ? $" / {hidden} in other boxes or filters" : "")}";
+        var selectionLabel = $"{selected.Count:N0}/{maximum:N0} selected{(hidden > 0 ? $" / {hidden:N0} in other boxes or filters" : "")}";
         StorageSameLine(right, ImGui.CalcTextSize(selectionLabel).X);
         ImGui.PushStyleColor(ImGuiCol.Text, CompanionAccent);
         ImGui.TextWrapped(selectionLabel);
         ImGui.PopStyleColor();
+        if (selected.Count > maximum)
+        {
+            ImGui.TextColored(PokemonYellow, $"Clear the selection or reduce it to {maximum:N0} Pokémon.");
+            return;
+        }
         if (selected.Count == 0) return;
         ImGui.BeginDisabled(busy || selected.Count != 2);
         if (DrawAccentSmallButton("Compare selected", CompanionAccent) && selected.Count == 2) OpenStorageComparison(selected[0].Id, selected[1].Id);
@@ -253,7 +259,8 @@ public sealed partial class MainWindow
         if (!BeginConfirmationModal("Release selected Pokémon?")) return;
         var attempt = storageReleaseAttempt;
         if (attempt is null || trainer?.User.Id != attempt.Owner) { ImGui.CloseCurrentPopup(); EndConfirmationModal(); return; }
-        var selected = trainer.Storage.Where(pokemon => attempt.Ids.Contains(pokemon.Id)).ToList();
+        var ids = attempt.Ids.ToHashSet();
+        var selected = trainer.Storage.Where(pokemon => ids.Contains(pokemon.Id)).ToList();
         var valid = selected.Count == attempt.Ids.Length && selected.All(pokemon => !StorageBrowser.ReleaseProtected(pokemon));
         ImGui.TextColored(PokemonRed, $"Permanently release {attempt.Ids.Length} Pokémon?");
         ImGui.TextWrapped("This cannot be undone. Held items return to your bag. Pokédex registrations stay recorded.");

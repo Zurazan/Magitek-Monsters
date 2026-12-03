@@ -11,7 +11,7 @@ public sealed partial class MainWindow
     private long loadedCatalogGeneration = -1;
     private bool catalogRefreshRequested;
     private bool catalogCheckBusy;
-    private DateTimeOffset nextCatalogCheckAt = DateTimeOffset.UtcNow.AddMinutes(1);
+    private DateTimeOffset nextCatalogCheckAt;
     private DateTimeOffset nextLegacyCatalogRefreshAt = DateTimeOffset.UtcNow.AddMinutes(5);
     private DateTimeOffset nextPokedexRefreshAt;
     private bool pokedexRefreshRequested;

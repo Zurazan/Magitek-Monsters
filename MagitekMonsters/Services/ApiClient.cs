@@ -55,8 +55,14 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     }
 
     public bool HasSession => !string.IsNullOrWhiteSpace(tokenStore.Read());
-    public Task<ServerMetadataDto> GetMetadata(CancellationToken cancellationToken = default) =>
-        Send<ServerMetadataDto>(HttpMethod.Get, "/api/meta", null, false, cancellationToken);
+    internal int StorageBatchLimit { get; private set; } = 100;
+    public async Task<ServerMetadataDto> GetMetadata(CancellationToken cancellationToken = default)
+    {
+        var metadata = await Send<ServerMetadataDto>(HttpMethod.Get, "/api/meta", null, false, cancellationToken).ConfigureAwait(false);
+        var limit = metadata.Capabilities.Storage.MaximumBatchSize;
+        StorageBatchLimit = limit > 0 ? Math.Min(limit, StorageLimits.MaximumBatch) : 100;
+        return metadata;
+    }
     public string? SnapshotChangeId(TrainerSnapshotDto snapshot) => snapshotChanges.TryGetValue(snapshot, out var change) ? change.Id : null;
 
     public Task<AuthorizationFlowDto> StartXivAuth(CancellationToken cancellationToken = default) =>
