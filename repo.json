@@ -3,7 +3,7 @@
     "Author": "Zura",
     "Name": "Magitek Monsters",
     "InternalName": "MagitekMonsters",
-    "AssemblyVersion": "0.9.0.14",
+    "AssemblyVersion": "0.9.0.15",
     "Description": "Pokemon",
     "ApplicableVersion": "any",
     "Tags": [
@@ -18,11 +18,11 @@
     "AcceptsFeedback": false,
     "RepoUrl": "https://github.com/Zurazan/Magitek-Monsters",
     "IconUrl": "https://raw.githubusercontent.com/Zurazan/Magitek-Monsters/main/icon.png",
-    "DownloadLinkInstall": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.14/Magitek.Monsters.v0.9.0.14.zip",
-    "DownloadLinkUpdate": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.14/Magitek.Monsters.v0.9.0.14.zip",
-    "DownloadLinkTesting": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.14/Magitek.Monsters.v0.9.0.14.zip",
+    "DownloadLinkInstall": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.15/Magitek.Monsters.v0.9.0.15.zip",
+    "DownloadLinkUpdate": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.15/Magitek.Monsters.v0.9.0.15.zip",
+    "DownloadLinkTesting": "https://github.com/Zurazan/Magitek-Monsters/releases/download/v0.9.0.15/Magitek.Monsters.v0.9.0.15.zip",
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1796316352
+    "LastUpdate": 1796401364
   }
 ]
