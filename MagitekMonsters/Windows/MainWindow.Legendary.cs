@@ -17,6 +17,7 @@ public sealed partial class MainWindow
     private readonly SanctuaryCatalog sanctuaryCatalog = new();
     private string legendarySearch = "", selectedSanctuary = "";
     private int legendaryPage, legendaryAvailability, legendaryCategory;
+    private int sanctuaryCaptureIndex;
     private bool sanctuaryPreparation;
     private LegendaryBossDto? pendingLegendaryPermit;
     private readonly ConcurrentDictionary<string, string> legendaryRequests = new();
@@ -25,7 +26,7 @@ public sealed partial class MainWindow
     private void ResetSanctuaries()
     {
         sanctuaryCatalog.Clear(); legendarySearch = selectedSanctuary = "";
-        legendaryPage = legendaryAvailability = legendaryCategory = 0; sanctuaryPreparation = false;
+        legendaryPage = legendaryAvailability = legendaryCategory = sanctuaryCaptureIndex = 0; sanctuaryPreparation = false;
         pendingLegendaryPermit = null; legendaryRequests.Clear();
     }
 
@@ -74,8 +75,8 @@ public sealed partial class MainWindow
             ImGui.TableNextColumn(); ImGui.TextColored(CompanionAccent, "LEGENDARY SANCTUARIES");
             ImGui.TableNextColumn(); ImGui.TextColored(PokemonYellow, label); ImGui.EndTable();
         }
-        ImGui.TextWrapped("Solo bosses / Bring up to six Pokémon / A fresh victory before every capture");
-        SanctuaryText($"{entries.Count(entry => !entry.Boss.Final && entry.Owned)} permanent permits / {entries.Count(entry => entry.Cleared)} bosses defeated / {entries.Count(entry => entry.Caught)} caught", CompanionMuted);
+        ImGui.TextWrapped("Bring up to six Pokémon / A fresh victory before every capture");
+        SanctuaryText($"{entries.Count(entry => !entry.Boss.Final && entry.Owned)} permanent permits / {entries.Count(entry => entry.Cleared)} bosses defeated", CompanionMuted);
         ImGui.Spacing();
     }
 
@@ -163,19 +164,44 @@ public sealed partial class MainWindow
         var pending = trainer?.ActiveEncounter is { Status: "active" } encounter && encounter.HabitatId == boss.Id;
         var status = pending ? "Capture ready" : entry.Owned ? "Unlocked" : boss.Final ? "Completion required" : $"{boss.Price:N0} RT";
         ImGui.GetWindowDrawList().PushClipRect(min + new Vector2(4 * scale, 0), max - new Vector2(4 * scale, 0), true);
-        ImGui.SetCursorScreenPos(min + new Vector2(8, 7) * scale); DrawPokemonIcon(boss.Species, false, new Vector2(40 * scale));
-        ImGui.SetCursorScreenPos(min + new Vector2(54, 8) * scale);
-        DrawClippedText(entry.Name, Math.Max(1, width - 62 * scale), ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        ImGui.SetCursorScreenPos(min + new Vector2(54 * scale, 12 * scale + line));
-        DrawClippedText(status, Math.Max(1, width - 62 * scale), pending || entry.Owned ? PokemonGreen : PokemonYellow);
+        var textX = (entry.Doubles ? 62 : 54) * scale;
+        var textWidth = Math.Max(1, width - textX - 8 * scale);
+        var color = ImGui.GetStyle().Colors[(int)ImGuiCol.Text];
+        DrawSanctuarySprites(entry, min + new Vector2(8, 7) * scale, 40 * scale);
+        ImGui.SetCursorScreenPos(min + new Vector2(textX, 8 * scale));
+        var splitNames = entry.Doubles && ImGui.CalcTextSize(entry.Name).X > textWidth;
+        if (splitNames)
+        {
+            foreach (var member in boss.TeamSpecies) DrawClippedText(SanctuarySpecies(member), textWidth, color);
+        }
+        else DrawClippedText(entry.Name, textWidth, color);
+        ImGui.SetCursorScreenPos(min + new Vector2(textX, 12 * scale + (splitNames ? 2 * line + ImGui.GetStyle().ItemSpacing.Y : line)));
+        DrawClippedText(status, textWidth, pending || entry.Owned ? PokemonGreen : PokemonYellow);
         ImGui.SetCursorScreenPos(new Vector2(min.X + 9 * scale, max.Y - 21 * scale - 2 * line));
         DrawSanctuaryTypes(entry.Types, Math.Max(1, width - 18 * scale));
         ImGui.SetCursorScreenPos(new Vector2(min.X + 9 * scale, max.Y - 9 * scale - line));
-        DrawClippedText(entry.Caught ? "Caught" : "Not caught", Math.Max(1, width - 18 * scale), entry.Caught ? CompanionAccent : CompanionMuted);
+        DrawPveFormatLine(entry.Caught ? "Caught" : "Not caught", Math.Max(1, width - 18 * scale), entry.Doubles,
+            entry.Caught ? CompanionAccent : CompanionMuted);
         ImGui.GetWindowDrawList().PopClipRect();
-        if (hovered) ImGui.SetTooltip($"{entry.Name}\n{string.Join(" / ", entry.Types)}\n{status}\n{(entry.Cleared ? "Boss defeated before" : "Boss not defeated")}\n{(entry.Caught ? "Registered in your Pokédex" : "Not caught yet")}");
+        if (hovered) ImGui.SetTooltip($"{entry.Name}{(entry.Doubles ? "\nDouble Battle" : "")}\n{string.Join(" / ", entry.Types)}\n{status}\n{(entry.Cleared ? "Defeated before" : "Not defeated")}\nCapture: {string.Join(" or ", entry.CaptureSpecies.Select(SanctuarySpecies))}");
         if (clicked) selectedSanctuary = boss.Id;
         ImGui.SetCursorScreenPos(after);
+    }
+
+    private void DrawSanctuarySprites(SanctuaryEntry entry, Vector2 start, float size)
+    {
+        ImGui.SetCursorScreenPos(start);
+        if (!entry.Doubles)
+        {
+            DrawPokemonIcon(entry.Boss.Species, false, new Vector2(size));
+            return;
+        }
+        var spriteSize = Math.Min(size * .66f, 35 * CompanionScale);
+        for (var index = 0; index < entry.Boss.TeamSpecies.Count; index++)
+        {
+            ImGui.SetCursorScreenPos(start + new Vector2(index * spriteSize, (size - spriteSize) / 2));
+            DrawPokemonIcon(entry.Boss.TeamSpecies[index], false, new Vector2(spriteSize));
+        }
     }
 
     private void DrawSanctuaryTypes(string[] types, float width)
@@ -200,38 +226,61 @@ public sealed partial class MainWindow
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(1, ImGui.GetContentRegionAvail().X - 4 * scale));
             SanctuaryText(entry.Name, CompanionAccent); ImGui.PopTextWrapPos();
             DrawSanctuaryTypes(entry.Types, Math.Max(1, ImGui.GetContentRegionAvail().X - 4 * scale));
-            ImGui.TableNextColumn(); DrawPokemonIcon(boss.Species, false, new Vector2(74 * scale)); ImGui.EndTable();
+            ImGui.TableNextColumn();
+            DrawSanctuarySprites(entry, ImGui.GetCursorScreenPos(), 74 * scale);
+            ImGui.EndTable();
         }
         SanctuaryText(boss.Final ? entry.Owned ? "Requirements cleared / No permit fee" : "Completion required / No permit fee"
             : entry.Owned ? "Permanent permit owned" : $"{boss.Price:N0} RT / Permanent permit", entry.Owned ? PokemonGreen : PokemonYellow);
         SanctuaryText($"{(entry.Cleared ? "Defeated before" : "Not defeated")} / {(entry.Caught ? "Caught" : "Not caught")}", entry.Caught ? CompanionAccent : CompanionMuted);
         if (boss.Final) DrawMewRequirements();
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        SanctuaryText(boss.Raid is { } raid ? $"Boss Lv. 100 / {raid.HpMultiplier}x HP\nEnrage T{raid.EnrageTurn} / Limit {raid.TurnLimit} turns" : "Boss Lv. 100", CompanionMuted);
-        ImGui.Spacing(); ImGui.TextColored(CompanionMuted, "BOSS MOVES");
-        if (ImGui.BeginTable("SanctuaryMoves", content >= 240 * scale ? 2 : 1, ImGuiTableFlags.SizingStretchSame))
+        SanctuaryText(entry.Doubles ? "Double Battle / Both bosses Lv. 100"
+            : boss.Raid is { } raid ? $"Boss Lv. 100 / {raid.HpMultiplier}x HP\nEnrage T{raid.EnrageTurn} / Limit {raid.TurnLimit} turns" : "Boss Lv. 100", CompanionMuted);
+        ImGui.Spacing();
+        if (entry.Doubles)
         {
-            foreach (var move in boss.Moves)
+            for (var index = 0; index < boss.TeamSpecies.Count; index++)
             {
-                ImGui.TableNextColumn();
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(1, ImGui.GetContentRegionAvail().X - 4 * scale));
-                ImGui.TextWrapped(move); ImGui.PopTextWrapPos();
+                ImGui.PushID(index);
+                ImGui.TextColored(CompanionAccent, SanctuarySpecies(boss.TeamSpecies[index]));
+                DrawSanctuaryMoves(boss.TeamMoves.ElementAtOrDefault(index) ?? [], content);
+                ImGui.PopID();
             }
-            ImGui.EndTable();
+        }
+        else
+        {
+            ImGui.TextColored(CompanionMuted, "BOSS MOVES");
+            DrawSanctuaryMoves(boss.Moves, content);
         }
         ImGui.Spacing();
-        if (ImGui.CollapsingHeader("Phases & counterplay"))
+        if (ImGui.CollapsingHeader(boss.Raid is null ? "Counterplay" : "Phases & counterplay"))
         {
             ImGui.TextWrapped(boss.TacticalHint);
-            SanctuaryText("65% HP: bonus action on even turns. 30% HP: bonus action every turn. Each threshold cleanses status, confusion and negative stages once. Healing never resets phases.", CompanionMuted);
-            SanctuaryText("Minimum HP baseline 350. Offense has a floor; defenses stay normal. Indirect damage and healing use unscaled HP. Boss PP replenishes each turn. Enrage adds 0.10x damage each turn until the time limit.", CompanionMuted);
+            if (boss.Raid is not null)
+            {
+                SanctuaryText("65% HP: bonus action on even turns. 30% HP: bonus action every turn. Each threshold cleanses status, confusion and negative stages once. Healing never resets phases.", CompanionMuted);
+                SanctuaryText("Minimum HP baseline 350. Offense has a floor; defenses stay normal. Indirect damage and healing use unscaled HP. Boss PP replenishes each turn. Enrage adds 0.10x damage each turn until the time limit.", CompanionMuted);
+            }
         }
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        SanctuaryText($"Capture Lv. {boss.CaptureLevel} / Normal stats", PokemonGreen);
+        SanctuaryText($"Capture {string.Join(" or ", entry.CaptureSpecies.Select(SanctuarySpecies))} / Lv. {boss.CaptureLevel}", PokemonGreen);
         SanctuaryText("A fresh boss victory is required before every capture.", CompanionMuted);
         ImGui.Spacing(); DrawSanctuaryAction(entry, content);
         ImGui.PopTextWrapPos(); ImGui.Unindent(10 * scale); ImGui.Dummy(new Vector2(1, 10 * scale)); ImGui.EndGroup();
         ImGui.GetWindowDrawList().AddRect(min, new Vector2(min.X + width, ImGui.GetItemRectMax().Y), ImGui.GetColorU32(CompanionMuted with { W = .3f }), 3 * scale);
+    }
+
+    private void DrawSanctuaryMoves(List<string> moves, float width)
+    {
+        if (!ImGui.BeginTable("SanctuaryMoves", width >= 240 * CompanionScale ? 2 : 1, ImGuiTableFlags.SizingStretchSame)) return;
+        foreach (var move in moves)
+        {
+            ImGui.TableNextColumn();
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(1, ImGui.GetContentRegionAvail().X - 4 * CompanionScale));
+            ImGui.TextWrapped(move); ImGui.PopTextWrapPos();
+        }
+        ImGui.EndTable();
     }
 
     private static void SanctuaryText(string text, Vector4 color)
@@ -271,6 +320,8 @@ public sealed partial class MainWindow
         if (trainer.ActiveEncounter is not null) return "Finish your current capture encounter first.";
         if (CollectionLocked) return "Finish your battle, run, raid or matchmaking first.";
         if (trainer.Party.Count == 0) return "Add Pokémon to your party first.";
+        if (entry.Doubles && trainer.Party.Count(pokemon => pokemon.Vitals?.Hp != 0) < 2)
+            return "Bring at least two Pokémon that haven't fainted.";
         return trainer.Party.All(pokemon => pokemon.Vitals?.Hp == 0) ? "Heal your party at the Pokémon Center first." : null;
     }
 
@@ -293,7 +344,8 @@ public sealed partial class MainWindow
         }
         var reason = SanctuaryChallengeRestriction(entry);
         ImGui.BeginDisabled(busy || reason is not null);
-        if (DrawAccentButton(!entry.Owned ? "Complete the requirements" : "Prepare challenge", new Vector2(width, 32 * CompanionScale), !entry.Owned ? CompanionMuted : PokemonRed)) sanctuaryPreparation = true;
+        if (DrawAccentButton(!entry.Owned ? "Complete the requirements" : "Prepare challenge", new Vector2(width, 32 * CompanionScale), !entry.Owned ? CompanionMuted : PokemonRed))
+        { sanctuaryCaptureIndex = 0; sanctuaryPreparation = true; }
         ImGui.EndDisabled();
         if (reason is not null) SanctuaryText(reason, CompanionMuted);
     }
@@ -302,12 +354,15 @@ public sealed partial class MainWindow
     {
         var scale = CompanionScale; var boss = entry.Boss;
         if (DrawAccentSmallButton("< Back to Sanctuaries", CompanionAccent)) { sanctuaryPreparation = false; return; }
-        ImGui.Spacing(); ImGui.TextColored(CompanionAccent, $"{entry.Name} / Boss Lv. 100");
+        ImGui.Spacing(); ImGui.TextColored(CompanionAccent, entry.Name);
+        SanctuaryText(entry.Doubles ? "Double Battle / Both bosses Lv. 100" : "Boss Lv. 100", CompanionMuted);
         if (boss.Raid is { } raid) SanctuaryText($"{raid.HpMultiplier}x HP / Enrage T{raid.EnrageTurn} / Limit {raid.TurnLimit} turns", CompanionMuted);
-        ImGui.TextWrapped("Current party / First slot leads / Unlimited owned medicine"); ImGui.Spacing();
+        ImGui.TextWrapped(entry.Doubles ? "First two healthy Pokémon lead / One owned Bag item per turn"
+            : "First healthy Pokémon leads / Unlimited owned medicine"); ImGui.Spacing();
         var columns = Math.Clamp((int)(ImGui.GetContentRegionAvail().X / (230 * scale)), 1, 3);
         if (ImGui.BeginTable("SanctuaryParty", columns, ImGuiTableFlags.SizingStretchSame))
         {
+            var leads = entry.Doubles ? 2 : 1;
             foreach (var pokemon in trainer!.Party.OrderBy(pokemon => pokemon.PartySlot))
             {
                 ImGui.TableNextColumn();
@@ -318,7 +373,9 @@ public sealed partial class MainWindow
                 ImGui.SetCursorScreenPos(min + new Vector2(52, 9) * scale);
                 DrawClippedText(pokemon.Nickname.Length > 0 ? pokemon.Nickname : SpeciesDisplayCatalog.Name(pokemon.Appearance), Math.Max(1, width - 44 * scale), CompanionAccent);
                 ImGui.SetCursorScreenPos(min + new Vector2(52 * scale, 13 * scale + line));
-                DrawClippedText($"Lv. {pokemon.Level}", Math.Max(1, width - 44 * scale), CompanionMuted);
+                var leading = leads > 0 && pokemon.Vitals?.Hp != 0;
+                if (leading) leads--;
+                DrawClippedText($"Lv. {pokemon.Level}{(leading ? " / Lead" : "")}", Math.Max(1, width - 44 * scale), leading ? CompanionAccent : CompanionMuted);
                 ImGui.SetCursorScreenPos(new Vector2(min.X + 8 * scale, max.Y - 13 * scale - 2 * line));
                 DrawClippedText(pokemon.Vitals is { } vitals ? $"{vitals.Hp}/{vitals.MaxHp} HP{(vitals.Status.Length > 0 ? " / " + vitals.Status : "")}" : "Party condition unavailable", width, CompanionMuted);
                 ImGui.PushStyleColor(ImGuiCol.PlotHistogram, HpBarRed);
@@ -328,7 +385,16 @@ public sealed partial class MainWindow
             ImGui.EndTable();
         }
         ImGui.Spacing(); ImGui.TextColored(CompanionMuted, "AFTER VICTORY");
-        ImGui.TextWrapped($"One wild {entry.Name} encounter at level {boss.CaptureLevel}, with normal stats. Bring Poké Balls. Catching, fleeing, losing or expiry consumes the opportunity.");
+        var captures = entry.CaptureSpecies;
+        sanctuaryCaptureIndex = Math.Clamp(sanctuaryCaptureIndex, 0, captures.Count - 1);
+        if (captures.Count > 1)
+        {
+            var names = captures.Select(SanctuarySpecies).ToArray();
+            ImGui.SetNextItemWidth(Math.Min(220 * scale, ImGui.GetContentRegionAvail().X));
+            ImGui.Combo("Capture Pokémon", ref sanctuaryCaptureIndex, names, names.Length);
+        }
+        var capture = captures[sanctuaryCaptureIndex];
+        ImGui.TextWrapped($"One wild {SanctuarySpecies(capture)} encounter at level {boss.CaptureLevel}, with normal stats. Bring Poké Balls. Catching, fleeing, losing or expiry consumes the opportunity.");
         SanctuaryText("Boss victories grant no ¥ or EXP. Your permanent permit stays yours. Every new capture requires another boss victory.", CompanionMuted);
         DrawPveDefeatNotice(trainer!.Party);
         var reason = SanctuaryChallengeRestriction(entry);
@@ -337,7 +403,7 @@ public sealed partial class MainWindow
         if (DrawAccentButton("Enter Sanctuary", new Vector2(Math.Min(240 * scale, ImGui.GetContentRegionAvail().X), 34 * scale), PokemonRed))
         {
             var id = boss.Id; var ids = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).Select(pokemon => pokemon.Id).ToArray();
-            Run(async () => { await InSession(StartBattle(id, "standard", null, ids)); trainer = await InSession(plugin.Api.GetMe()); sanctuaryPreparation = false; }, "Challenging the sanctuary raid boss...");
+            Run(async () => { await InSession(StartBattle(id, "standard", null, ids, sanctuaryCaptureSpecies: captures.Count > 1 ? capture : null)); trainer = await InSession(plugin.Api.GetMe()); sanctuaryPreparation = false; }, "Entering the Sanctuary...");
         }
         ImGui.EndDisabled();
     }

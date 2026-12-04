@@ -18,12 +18,6 @@ public sealed partial class MainWindow
         ("attack", "Attack up", "Raise Attack and Special Attack by one stage for all allied Pokémon."),
         ("defense", "Defense up", "Raise Defense and Special Defense by one stage for all allied Pokémon."),
     ];
-    private static readonly (string Id, string Label)[] RaidStatLabels =
-    [
-        ("atk", "Atk"), ("spa", "Sp. Atk"), ("def", "Def"), ("spd", "Sp. Def"),
-        ("spe", "Speed"), ("accuracy", "Accuracy"), ("evasion", "Evasion"),
-    ];
-
     private RaidBoardDto? raidBoard;
     private RaidRoomDto? raidRoom;
     private volatile bool raidRefreshRequested;
@@ -175,10 +169,10 @@ public sealed partial class MainWindow
     {
         var available = ImGui.GetContentRegionAvail(); var origin = ImGui.GetCursorPos();
         var layout = BattleLayout.Console(available.X, available.Y, CompanionScale, false);
-        var playingMove = UpdateMoveEffects("raid:" + room.Id, room.Revision, room.Snapshot?.Log ?? [], () => RaidCombatants(room.Snapshot));
+        var showingEffects = UpdateMoveEffects("raid:" + room.Id, room.Revision, room.Snapshot?.Log ?? [], () => RaidCombatants(room.Snapshot));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("RaidBattleMain", new Vector2(layout.MainWidth, available.Y), false);
-        if (room.Status == "active" || playingMove) DrawRaidBattle(room); else DrawRaidResult(room);
+        if (room.Status == "active" || showingEffects) DrawRaidBattle(room); else DrawRaidResult(room);
         DrawRaidPopups();
         ImGui.EndChild();
         ImGui.SetCursorPos(origin + new Vector2(layout.MainWidth + layout.Gap, 0));
@@ -198,7 +192,7 @@ public sealed partial class MainWindow
         static BattleCombatantDto VisualActor(RaidActorDto actor, string slot) => new()
         {
             Ident = $"{slot}: {actor.Name}", Name = actor.Name, Species = actor.Species, Level = actor.Level, Gender = actor.Gender, Shiny = actor.Shiny,
-            Condition = actor.Status.Length == 0 ? $"{actor.Hp}/{actor.MaxHp}" : $"{actor.Hp}/{actor.MaxHp} {actor.Status}",
+            Condition = actor.Status.Length == 0 ? $"{actor.Hp}/{actor.MaxHp}" : $"{actor.Hp}/{actor.MaxHp} {actor.Status}", Fainted = actor.Hp == 0,
         };
     }
 
@@ -427,7 +421,7 @@ public sealed partial class MainWindow
     private static (string? First, string? Full, bool Positive) DescribeRaidStats(RaidActorDto actor)
     {
         if (actor.StatStages.Count == 0) return default;
-        var stages = RaidStatLabels.Where(stat => actor.StatStages.GetValueOrDefault(stat.Id) != 0)
+        var stages = BattleStatLabels.Where(stat => actor.StatStages.GetValueOrDefault(stat.Id) != 0)
             .Select(stat => $"{stat.Label} {actor.StatStages[stat.Id]:+0;-0}").ToArray();
         return stages.Length == 0 ? default : (stages[0], string.Join(" / ", stages), actor.StatStages.Values.Any(stage => stage > 0));
     }
@@ -502,7 +496,7 @@ public sealed partial class MainWindow
         DrawClippedGenderedPokemonText(species, shown?.Gender ?? actor.Gender, width - 16 * scale, Vector4.One);
         ImGui.SetCursorScreenPos(min + new Vector2(8, 41) * scale);
         var art = new Vector2(Math.Min(34 * scale, height - 69 * scale));
-        if (moveEffectFrame is not null) DrawBattleMoveSprite(effectSlot, species, shown?.Name ?? actor.Name, shown?.Shiny ?? actor.Shiny, art);
+        if (moveEffectFrame?.Cue is not null) DrawBattleMoveSprite(effectSlot, species, shown?.Name ?? actor.Name, shown?.Shiny ?? actor.Shiny, art);
         else DrawPokemonIcon(actor.Species, actor.Shiny, art);
         ImGui.SetCursorScreenPos(min + new Vector2(46, 45) * scale);
         DrawStarterTypeBadges(actor.Types, Math.Max(1, Math.Min(64 * scale, (width - 60 * scale) / Math.Max(1, actor.Types.Count))), scale);
@@ -523,6 +517,7 @@ public sealed partial class MainWindow
         else DrawClippedText(hp, rowWidth, CompanionMuted);
         ImGui.SetCursorScreenPos(new Vector2(min.X + 8 * scale, max.Y - 9 * scale));
         DrawProgressBar(health.Ratio, new Vector2(width - 16 * scale, 5 * scale), "", HpBarRed);
+        DrawBattleStatCaptions(effectSlot, shown?.Name ?? actor.Name, min + new Vector2(width * .5f, height * .48f));
         draw.PopClipRect(); ImGui.SetCursorScreenPos(after); ImGui.PopID();
         if (hovered)
         {

@@ -364,9 +364,10 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         return Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/moves/relearn", body, true, cancellationToken);
     }
 
-    public Task<BattleSnapshotDto> StartBattle(string opponentId, string challenge, string? monotype, string[] pokemonIds, CancellationToken cancellationToken = default, string? circuitId = null)
+    public Task<BattleSnapshotDto> StartBattle(string opponentId, string challenge, string? monotype, string[] pokemonIds, CancellationToken cancellationToken = default,
+        string? circuitId = null, string? sanctuaryCaptureSpecies = null)
     {
-        var body = new TrainerBattleRequest(opponentId, challenge, pokemonIds, monotype, circuitId);
+        var body = new TrainerBattleRequest(opponentId, challenge, pokemonIds, monotype, circuitId, SanctuaryCaptureSpecies: sanctuaryCaptureSpecies);
         return Send<BattleSnapshotDto>(HttpMethod.Post, "/api/battles/pve", body, true, cancellationToken);
     }
 

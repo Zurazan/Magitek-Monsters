@@ -11,6 +11,8 @@ public sealed class TrainerProfileDto
     public string TitleId { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public int Color { get; set; }
+    public string? BackgroundId { get; set; }
+    public string? FoilId { get; set; }
     public TrainerProfilePartnerDto? Partner { get; set; }
     public List<TrainerCardBadge> Badges { get; set; } = [];
     public int RegisteredSpecies { get; set; }

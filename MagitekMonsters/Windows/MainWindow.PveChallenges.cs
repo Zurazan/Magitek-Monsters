@@ -39,8 +39,11 @@ public sealed partial class MainWindow
         if (CollectionLocked) return "Finish your current activity before rematching.";
         if (current.PartyVitals.Count == 0 || current.PartyVitals.Any(vital => !profile.Party.Any(pokemon => pokemon.Id == vital.PokemonId)))
             return "Return to the challenger list to choose a new team.";
-        return profile.Party.Any(pokemon => pokemon.Vitals?.Hp != 0 && current.PartyVitals.Any(vital => vital.PokemonId == pokemon.Id))
-            ? null : "Heal your party before rematching.";
+        var doubles = (RematchOpponent(current)?.GameType ?? current.GameType) == "doubles";
+        if (doubles && current.PartyVitals.Count < 2) return "Return to the challenger list to select two Pokémon.";
+        var healthy = profile.Party.Count(pokemon => pokemon.Vitals?.Hp != 0 && current.PartyVitals.Any(vital => vital.PokemonId == pokemon.Id));
+        if (healthy == 0) return "Heal your party before rematching.";
+        return doubles && healthy < 2 ? "Heal a second Pokémon before rematching." : null;
     }
 
     private async Task RematchTrainer(BattleSnapshotDto current, OpponentDto opponent)
@@ -85,6 +88,7 @@ public sealed partial class MainWindow
         ImGui.TextColored(CompanionAccent, opponent.Name);
         ImGui.BeginChild("ChallengePreparationBody", new Vector2(0, -58 * scale), false);
         ImGui.TextWrapped(opponent.Description);
+        if (opponent.GameType == "doubles") ImGui.TextColored(CompanionAccent, "DOUBLE BATTLE / First two healthy Pokémon lead");
         ImGui.TextWrapped(opponent.TacticalHint);
         ImGui.TextColored(CompanionMuted, $"Lv. {opponent.RecommendedLevel} / Difficulty {opponent.Difficulty}/5 / IVs {opponent.DefaultIvs}/31");
         var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
@@ -113,7 +117,8 @@ public sealed partial class MainWindow
             ImGui.EndCombo();
         }
         var bagLimit = challenge.Id == "no-bag" ? 0 : opponent.BagLimit;
-        ImGui.TextColored(PokemonOrange, bagLimit is int limit ? $"Medicine limit: {limit} actions. Held items remain allowed." : "Medicine: unrestricted. Each use consumes a turn.");
+        ImGui.TextColored(PokemonOrange, bagLimit is int limit ? $"Medicine limit: {limit} actions. Held items remain allowed."
+            : opponent.GameType == "doubles" ? "Medicine: one item per turn, using one Pokémon's action." : "Medicine: unrestricted. Each use consumes a turn.");
         ImGui.TextWrapped("Real supplies, normal rewards. No bonus currency or EXP for medals. EXP is shared with your whole party.");
         ImGui.Separator();
         ImGui.TextColored(PokemonBlue, "BATTLE TEAM (party order is preserved)");
@@ -121,6 +126,8 @@ public sealed partial class MainWindow
         var chosen = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).Where(pokemon => pveTeamIds.Contains(pokemon.Id)).ToList();
         DrawPveDefeatNotice(chosen);
         var invalid = PvePresentation.TeamError(chosen, challenge.Id, opponent.RecommendedLevel);
+        if (invalid is null && opponent.GameType == "doubles" && chosen.Count(pokemon => pokemon.Vitals?.Hp != 0) < 2)
+            invalid = "Bring at least two Pokémon that haven't fainted.";
         if (invalid is not null) ImGui.TextColored(PokemonRed, invalid);
         if (challenge.Id == "monotype") ImGui.TextDisabled("The server checks type eligibility before starting. Temporary battle forms do not change it.");
         var medalId = challenge.Id == "monotype" ? $"monotype:{ChallengeTypes[pveTypeIndex]}" : challenge.Id;

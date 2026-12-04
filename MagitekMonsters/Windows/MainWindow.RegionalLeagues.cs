@@ -176,7 +176,7 @@ public sealed partial class MainWindow
         ImGui.SetCursorScreenPos(min + new Vector2(12, 10) * scale); ImGui.BeginGroup();
         DrawClippedText(earned ? "EARNED" : reason is null ? "NEXT CHALLENGE" : "LOCKED", width, earned ? PokemonGreen : reason is null ? CompanionAccent : CompanionMuted);
         DrawClippedText(opponent.Name, width, selected ? CompanionAccent : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        DrawClippedText($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}", width, CompanionMuted);
+        DrawPveFormatLine($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}", width, opponent.GameType == "doubles", CompanionMuted);
         DrawClippedText(slot.Name, width, CompanionMuted);
         ImGui.EndGroup(); ImGui.GetWindowDrawList().PopClipRect(); ImGui.SetCursorScreenPos(after);
         return clicked;
@@ -185,7 +185,7 @@ public sealed partial class MainWindow
     private void DrawRegionalOpponent(OpponentDto opponent, string reward, string? reason, string circuitId)
     {
         ImGui.TextColored(CompanionAccent, opponent.Name);
-        ImGui.TextWrapped($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}");
+        DrawPveFormatLine($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}", ImGui.GetContentRegionAvail().X, opponent.GameType == "doubles", CompanionMuted);
         ImGui.TextWrapped(opponent.TacticalHint);
         if (reward.Length > 0) ImGui.TextColored(PokemonBlue, reward);
         DrawPveTeamStrip(opponent.TeamSpecies.ToArray(), ImGui.GetContentRegionAvail().X);

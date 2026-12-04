@@ -31,7 +31,8 @@ public static class BagInventory
         });
         var definitions = catalog.Concat(rewardItems).GroupBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
-        return inventory.Where(entry => entry.Quantity > 0 && !string.IsNullOrWhiteSpace(entry.ItemId)).Select(entry =>
+        return inventory.Where(entry => entry.Quantity > 0 && !string.IsNullOrWhiteSpace(entry.ItemId)
+            && !(definitions.TryGetValue(entry.ItemId, out var item) && TrainerCard.IsCosmetic(item.Category))).Select(entry =>
         {
             var known = definitions.TryGetValue(entry.ItemId, out var item);
             return new BagEntry(item ?? new ShopItemDto

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
@@ -19,7 +20,8 @@ public sealed partial class MainWindow
         var preferences = trainerCardDraft!;
         DrawSectionHeader("Trainer Card", "Your partner, earned titles and achievement showcase");
         if (!ImGui.BeginTabBar("TrainerCardTabs")) return;
-        if (ImGui.BeginTabItem("Your card"))
+        var cardFlags = openCardAppearance ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        if (ImGui.BeginTabItem("Your card", cardFlags))
         {
             DrawYourTrainerCard(preferences);
             ImGui.EndTabItem();
@@ -38,6 +40,7 @@ public sealed partial class MainWindow
             ImGui.EndTabItem();
         }
         ImGui.EndTabBar();
+        DrawSendOutPreview();
     }
 
     private void DrawYourTrainerCard(TrainerCardPreferences preferences)
@@ -54,6 +57,11 @@ public sealed partial class MainWindow
                 SetStatus("Trainer card summary copied.");
             }
             ImGui.Spacing();
+        }
+        if (openCardAppearance)
+        {
+            ImGui.SetNextItemOpen(true);
+            openCardAppearance = false;
         }
         if (ImGui.CollapsingHeader("Card appearance & identity"))
         {
@@ -108,40 +116,69 @@ public sealed partial class MainWindow
         var scale = CompanionScale;
         var line = ImGui.GetTextLineHeight();
         var gap = ImGui.GetStyle().ItemSpacing.Y;
+        var scene = TrainerCardArtwork.Backgrounds.GetValueOrDefault(card.BackgroundId ?? "");
+        var foil = TrainerCardArtwork.Foils.GetValueOrDefault(card.FoilId ?? "");
+        var decorated = scene is not null || foil is not null;
         var width = Math.Max(1, ImGui.GetContentRegionAvail().X - 36 * scale);
-        var columns = width >= 620 * scale ? 4 : 2;
-        var badgeColumns = Math.Clamp((int)(width / (180 * scale)), 1, TrainerCard.MaximumBadges);
+        var columns = width >= (decorated ? 390 : 620) * scale ? 4 : 2;
+        var badgeColumns = Math.Clamp((int)(width / ((decorated ? 142 : 180) * scale)), 1, TrainerCard.MaximumBadges);
         var badgeRows = Math.Max(1, (card.Badges.Count + badgeColumns - 1) / badgeColumns);
-        var headerHeight = Math.Max(112 * scale, 5 * line + 6 * gap);
-        var height = 36 * scale + headerHeight + (4 / columns) * (2 * line + 3 * gap)
-            + 2 * line + 6 * gap + badgeRows * (Math.Max(36 * scale, line) + gap);
-        var accent = TrainerCardColor(card.Color);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18, 16) * scale);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Lerp(CompanionSurface, accent, 0.08f));
-        ImGui.PushStyleColor(ImGuiCol.Border, accent with { W = 0.65f });
+        var badgeSize = (decorated ? 24 : 36) * scale;
+        var badgeRowHeight = decorated && card.Badges.Count == 0 ? line : Math.Max(badgeSize, line);
+        var artworkHeight = decorated ? width >= 470 * scale ? 166 : 151 : 112;
+        var headerHeight = Math.Max(artworkHeight * scale, (decorated ? 5.55f : 5) * line + 6 * gap);
+        var height = (decorated ? 16 : 36) * scale + headerHeight + (4 / columns) * (2 * line + 3 * gap)
+            + 2 * line + 6 * gap + badgeRows * (badgeRowHeight + gap);
+        var accent = scene is null ? TrainerCardColor(card.Color) : TrainerCardArtwork.Color(scene.Accent);
+        var parentDraw = ImGui.GetWindowDrawList();
+        var parentMin = parentDraw.GetClipRectMin();
+        var parentMax = parentDraw.GetClipRectMax();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18, decorated ? 3 : 16) * scale);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, scene is null ? Vector4.Lerp(CompanionSurface, accent, 0.08f) : TrainerCardArtwork.Color(scene.Base));
+        ImGui.PushStyleColor(ImGuiCol.Border, scene is null ? accent with { W = 0.65f } : TrainerCardArtwork.Color(scene.Edge));
         if (ImGui.BeginChild("TrainerCardPreview", new Vector2(0, height), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
             var headerStart = ImGui.GetCursorPosY();
+            if (decorated)
+            {
+                var artDraw = ImGui.GetWindowDrawList();
+                var min = ImGui.GetWindowPos() + Vector2.One;
+                var max = ImGui.GetWindowPos() + ImGui.GetWindowSize() - Vector2.One;
+                artDraw.PushClipRect(Vector2.Max(parentMin, min), Vector2.Min(parentMax, max), false);
+                if (scene is not null)
+                    TrainerCardArtwork.DrawBackground(artDraw, scene, min, new(max.X, Math.Min(max.Y, ImGui.GetCursorScreenPos().Y + headerHeight)), false);
+                if (foil is not null) TrainerCardArtwork.DrawFoil(artDraw, foil, min, max, scale, false);
+                artDraw.PopClipRect();
+            }
             if (ImGui.BeginTable("TrainerCardIdentity", 2, ImGuiTableFlags.SizingStretchProp))
             {
+                var nameScale = decorated ? 1.55f : 1.35f;
+                var partnerColumn = decorated ? Math.Clamp(width * .18f, 68 * scale, 148 * scale) : 100 * scale;
+                var portraitSize = decorated ? Math.Min(partnerColumn - 6 * scale, 108 * scale) : 96 * scale;
                 ImGui.TableSetupColumn("Identity", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Partner", ImGuiTableColumnFlags.WidthFixed, 100 * scale);
+                ImGui.TableSetupColumn("Partner", ImGuiTableColumnFlags.WidthFixed, partnerColumn);
                 ImGui.TableNextColumn();
+                if (decorated) ImGui.SetCursorPosY(headerStart + Math.Max(0, (headerHeight - line * (4 + nameScale) - gap * 4) / 2));
                 ImGui.TextColored(accent, "TRAINER CARD");
                 var nameStart = ImGui.GetCursorScreenPos();
-                var nameSize = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), line * 1.35f);
+                var nameSize = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), line * nameScale);
                 var draw = ImGui.GetWindowDrawList();
                 draw.PushClipRect(nameStart, nameStart + nameSize, true);
-                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * 1.35f, nameStart, ImGui.GetColorU32(ImGuiCol.Text), card.DisplayName);
+                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * nameScale, nameStart, ImGui.GetColorU32(ImGuiCol.Text), card.DisplayName);
                 draw.PopClipRect();
                 ImGui.Dummy(nameSize);
-                if (ImGui.IsItemHovered() && ImGui.CalcTextSize(card.DisplayName).X * 1.35f > nameSize.X) ImGui.SetTooltip(card.DisplayName);
+                if (ImGui.IsItemHovered() && ImGui.CalcTextSize(card.DisplayName).X * nameScale > nameSize.X) ImGui.SetTooltip(card.DisplayName);
                 DrawTrainerTitle(card.Title, card.TitleId, ImGui.GetContentRegionAvail().X, accent);
                 DrawClippedText(card.VanityCode is null ? card.TrainerId : $"{card.VanityCode} / {card.TrainerId}", ImGui.GetContentRegionAvail().X, CompanionMuted);
                 DrawClippedText(partner is null ? "No partner selected" : TrainerCard.PartnerLabel(partner), ImGui.GetContentRegionAvail().X, CompanionMuted);
                 ImGui.TableNextColumn();
-                if (partner is not null) DrawPokemonIcon(partner.Appearance, partner.Shiny, new Vector2(96 * scale));
-                else ImGui.Dummy(new Vector2(96 * scale));
+                if (decorated)
+                {
+                    ImGui.SetCursorPosY(headerStart + Math.Max(0, (headerHeight - portraitSize) / 2));
+                    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (partnerColumn - portraitSize) / 2));
+                }
+                if (partner is not null) DrawPokemonIcon(partner.Appearance, partner.Shiny, new Vector2(portraitSize));
+                else ImGui.Dummy(new Vector2(portraitSize));
                 ImGui.EndTable();
             }
             ImGui.SetCursorPosY(Math.Max(ImGui.GetCursorPosY(), headerStart + headerHeight));
@@ -162,7 +199,7 @@ public sealed partial class MainWindow
                 foreach (var badge in card.Badges)
                 {
                     ImGui.TableNextColumn();
-                    DrawTrainerCardBadge(badge);
+                    DrawTrainerCardBadge(badge, badgeSize);
                 }
                 ImGui.EndTable();
             }
@@ -177,10 +214,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private void DrawTrainerCardBadge(TrainerCardBadge badge)
+    private void DrawTrainerCardBadge(TrainerCardBadge badge, float imageSize)
     {
         var scale = CompanionScale;
-        var size = Math.Max(36 * scale, ImGui.GetTextLineHeight());
+        var size = Math.Max(imageSize, ImGui.GetTextLineHeight());
         var width = ImGui.GetContentRegionAvail().X;
         var min = ImGui.GetCursorScreenPos();
         ImGui.BeginGroup();
@@ -240,7 +277,7 @@ public sealed partial class MainWindow
             }
             ImGui.EndCombo();
         }
-        ImGui.TextUnformatted("Card colour");
+        ImGui.TextUnformatted("Default card colour");
         var color = card.Color;
         ImGui.SetNextItemWidth(-1);
         if (ImGui.BeginCombo("##TrainerCardColor", TrainerCard.ColorNames[color]))
@@ -253,6 +290,7 @@ public sealed partial class MainWindow
             }
             ImGui.EndCombo();
         }
+        DrawTrainerCardCosmetics(preferences);
     }
 
     private void SaveTrainerCard() => trainerCardDirty = true;

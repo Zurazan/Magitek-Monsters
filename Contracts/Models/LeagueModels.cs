@@ -9,6 +9,7 @@ public sealed class LeagueRunDto
     public string? RegionName { get; set; }
     public string? CircuitName { get; set; }
     public bool Rematch { get; set; }
+    public bool DoublesEnabled { get; set; }
     public string Id { get; set; } = string.Empty;
     public int Revision { get; set; }
     public string Status { get; set; } = string.Empty;

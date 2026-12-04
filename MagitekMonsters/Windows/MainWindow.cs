@@ -838,8 +838,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void DrawItemImage(string itemId, Vector2 size)
     {
-        var iconId = plugin.Assets.HasItem(itemId) ? itemId : itemCatalog.FirstOrDefault(item => item.Id == itemId)?.IconId ?? itemId;
-        var path = plugin.Assets.Item(iconId);
+        var path = ItemArtworkPath(itemId);
         if (path.Length == 0)
         {
             ImGui.Dummy(size);
@@ -851,6 +850,12 @@ public sealed partial class MainWindow : Window, IDisposable
             ImGui.Image(texture.Handle, size);
         else
             ImGui.Dummy(size);
+    }
+
+    private string ItemArtworkPath(string itemId)
+    {
+        var iconId = plugin.Assets.HasItem(itemId) ? itemId : itemCatalog.FirstOrDefault(item => item.Id == itemId)?.IconId ?? itemId;
+        return plugin.Assets.Item(iconId);
     }
 
     private List<InventoryEntryDto>? inventoryCountSource;
@@ -1100,9 +1105,9 @@ public sealed partial class MainWindow : Window, IDisposable
         SetStatus(forgetMove is null ? $"Relearned {move}." : $"Forgot {forgetMove} and relearned {move}.");
     }
 
-    private async Task StartBattle(string opponentId, string challenge, string? monotype, string[] pokemonIds, string? circuitId = null)
+    private async Task StartBattle(string opponentId, string challenge, string? monotype, string[] pokemonIds, string? circuitId = null, string? sanctuaryCaptureSpecies = null)
     {
-        var current = await InSession(plugin.Api.StartBattle(opponentId, challenge, monotype, pokemonIds, circuitId: circuitId));
+        var current = await InSession(plugin.Api.StartBattle(opponentId, challenge, monotype, pokemonIds, circuitId: circuitId, sanctuaryCaptureSpecies: sanctuaryCaptureSpecies));
         ApplyBattleResponse(current);
         nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         SetStatus(current.Request is not null && current.Request.Wait != true ? "Battle started. Choose your move." : "Battle started. Preparing the field...");
@@ -1182,10 +1187,11 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         battleMoveEffects?.Skip();
         try { pvpStatus.Battle = await InSession(plugin.Api.ChoosePvpBattleAction(pvpStatus.Battle.Id, choice, revision: pvpStatus.Battle.Revision)); }
-        catch (ApiException error) when (error.Code == "stale_battle_choice")
+        catch (ApiException error) when (error.Code == "stale_battle_choice" || choice == "undo"
+            && error.Code is "choice_no_longer_editable" or "battle_ended" or "pvp_settlement_pending")
         {
             pvpStatus.Battle = await InSession(plugin.Api.GetPvpBattle(pvpStatus.Battle.Id));
-            SetStatus("The battle changed. Choose from the current actions."); return;
+            SetStatus(choice == "undo" ? "That choice has locked in." : "The battle changed. Choose from the current actions."); return;
         }
         nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         if (pvpStatus.Battle.Status != "active")
@@ -1398,6 +1404,7 @@ public sealed partial class MainWindow : Window, IDisposable
             "-miss" when parts.Length > 3 && parts[3] != parts[2] && !string.IsNullOrWhiteSpace(parts[3]) => $"{BattleActor(parts[3])} avoided the attack.",
             "-miss" => "The attack missed.",
             "-crit" when parts.Length > 2 => "A critical hit!",
+            "-activate" when parts.Length > 3 && parts[3] == "move: Psychic Terrain" => $"{BattleActor(parts[2])} was protected from the priority move by Psychic Terrain.",
             "-status" when parts.Length > 3 => $"{BattleActor(parts[2])} is now {parts[3].ToUpperInvariant()}.",
             "-curestatus" when parts.Length > 3 => $"{BattleActor(parts[2])} recovered from {parts[3].ToUpperInvariant()}.",
             "-mega" when parts.Length > 3 => $"{BattleActor(parts[2])} Mega Evolved into {parts[3]}!",
@@ -1451,6 +1458,7 @@ public sealed partial class MainWindow : Window, IDisposable
         "Reflect" => "Physical damage is reduced.", "Light Screen" => "Special damage is reduced.",
         "Aurora Veil" => "Physical and special damage are reduced.",
         "Trick Room" => "Slower Pokémon act first within the same priority bracket.",
+        "Psychic Terrain" => "Grounded Pokémon are protected from opposing priority moves.",
         "Tailwind" => "This side's Speed is doubled.",
         "Stealth Rock" or "Spikes" => "Switching in causes damage.",
         "Toxic Spikes" => "Grounded switch-ins can be poisoned.", "Sticky Web" => "Grounded switch-ins lose Speed.",

@@ -58,7 +58,8 @@ public sealed partial class MainWindow
         {
             ImGui.PushID(stage.Id);
             ImGui.TextColored(CompanionAccent, $"{stage.TrainerClass} / {stage.Name}");
-            ImGui.TextColored(CompanionMuted, $"Lv. {stage.RecommendedLevel} / Difficulty {stage.Difficulty}/5 / IVs {stage.DefaultIvs}/31");
+            DrawPveFormatLine($"Lv. {stage.RecommendedLevel} / Difficulty {stage.Difficulty}/5 / IVs {stage.DefaultIvs}/31",
+                ImGui.GetContentRegionAvail().X, stage.GameType == "doubles", CompanionMuted);
             ImGui.TextWrapped(stage.TacticalHint);
             DrawPveTeamStrip(stage.TeamSpecies.ToArray(), ImGui.GetContentRegionAvail().X);
             ImGui.Separator(); ImGui.Spacing(); ImGui.PopID();
@@ -90,8 +91,10 @@ public sealed partial class MainWindow
             ImGui.Spacing();
             DrawPveTeamSelection("LeagueOwnedTeam");
             DrawPveDefeatNotice(trainer.Party.Where(pokemon => pveTeamIds.Contains(pokemon.Id)));
+            var minimumTeam = stages.Any(stage => stage.GameType == "doubles") ? 2 : 1;
+            if (minimumTeam == 2) ImGui.TextColored(CompanionAccent, "This lineup includes Double Battles. Bring at least two Pokémon.");
             ImGui.EndChild(); ImGui.Separator();
-            ImGui.BeginDisabled(busy || !eligible || CollectionLocked || !trainer.Party.Any(entry => pveTeamIds.Contains(entry.Id)));
+            ImGui.BeginDisabled(busy || !eligible || CollectionLocked || trainer.Party.Count(entry => pveTeamIds.Contains(entry.Id)) < minimumTeam);
             if (DrawAccentButton("Enter the League", new Vector2(190, 34) * scale, PokemonRed))
             {
                 var ids = trainer.Party.OrderBy(entry => entry.PartySlot).Where(entry => pveTeamIds.Contains(entry.Id)).Select(entry => entry.Id).ToArray();
@@ -120,14 +123,17 @@ public sealed partial class MainWindow
         ImGui.Spacing();
         DrawLeagueCheckpointBag(run);
         ImGui.EndChild(); ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        ImGui.BeginDisabled(busy || !run.Vitals.Any(entry => entry.Hp > 0));
+        var living = run.Vitals.Count(entry => entry.Hp > 0);
+        var doubles = run.DoublesEnabled && next?.GameType == "doubles";
+        ImGui.BeginDisabled(busy || living < (doubles ? 2 : 1));
         if (DrawAccentButton($"Continue to {next?.Name ?? "next fight"}", new Vector2(inline ? 230 * scale : -1, buttonHeight), CompanionAccent)) Run(NextLeague, "Continuing the League run...");
         ImGui.EndDisabled();
         if (inline) ImGui.SameLine();
         ImGui.BeginDisabled(busy);
         if (DrawAccentSmallButton("Abandon run", PokemonOrange)) ImGui.OpenPopup("Abandon League run?");
         ImGui.EndDisabled();
-        DrawClippedText("No automatic healing. Close and resume later.", ImGui.GetContentRegionAvail().X, CompanionMuted);
+        DrawClippedText(doubles ? living < 2 ? "Revive a second Pokémon before the Double Battle." : "Double Battle / First two healthy Pokémon lead."
+            : "No automatic healing. Close and resume later.", ImGui.GetContentRegionAvail().X, doubles && living < 2 ? PokemonOrange : CompanionMuted);
         if (BeginConfirmationModal("Abandon League run?"))
         {
             ImGui.TextWrapped("End this run? Cleared-fight rewards stay saved. Used supplies are not refunded. Your next run starts from Elite Four I.");

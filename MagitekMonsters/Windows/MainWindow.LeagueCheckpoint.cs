@@ -31,7 +31,9 @@ public sealed partial class MainWindow
         draw.AddRectFilled(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionSurface), 4 * scale);
         draw.AddRect(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionMuted with { W = .3f }), 4 * scale);
         ImGui.SetCursorScreenPos(start + new Vector2(10 * scale));
-        DrawClippedText($"NEXT OPPONENT / FIGHT {run.Stage + 1} OF {run.OpponentIds.Count}", textWidth, CompanionMuted);
+        var heading = $"NEXT OPPONENT / FIGHT {run.Stage + 1} OF {run.OpponentIds.Count}";
+        if (next is null) DrawClippedText(heading, textWidth, CompanionMuted);
+        else DrawPveFormatLine(heading, textWidth, run.DoublesEnabled && next.GameType == "doubles", CompanionMuted);
         ImGui.SetCursorScreenPos(start + new Vector2(10 * scale, 10 * scale + line));
         DrawClippedText(next is null ? "League opponent" : $"{next.Name} / Lv. {next.RecommendedLevel}{(next.Specialty.Length > 0 ? " / " + next.Specialty : "")}", textWidth, CompanionAccent);
         ImGui.SetCursorScreenPos(start + new Vector2(10 * scale, 10 * scale + line * 2));

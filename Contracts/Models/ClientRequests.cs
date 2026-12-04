@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using MagitekMonsters.Models;
@@ -38,7 +39,20 @@ public sealed record WildSearchRequest(uint TerritoryId, string TerritoryName, s
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetSpecies = null) : IClientRequest;
 public sealed record WildBattleRequest(string EncounterId) : IClientRequest;
 public sealed record BattleChoiceRequest(string Choice,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Revision = null) : IClientRequest;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Revision = null) : IClientRequest
+{
+    public static string? InventoryItem(string? choice)
+    {
+        if (choice is null) return null;
+        foreach (var action in choice.Split(',', StringSplitOptions.TrimEntries))
+        {
+            var parts = action.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && (parts[0].Equals("item", StringComparison.OrdinalIgnoreCase) || parts[0].Equals("ball", StringComparison.OrdinalIgnoreCase)))
+                return parts[1].ToLowerInvariant();
+        }
+        return null;
+    }
+}
 public sealed record StorageMoveRequest(string PokemonId, string Destination,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Slot = null) : IClientRequest;
 public sealed record StorageBoxRequest(string PokemonId, int BoxNumber) : IClientRequest;
@@ -105,7 +119,8 @@ public sealed record TrainerBattleRequest(string OpponentId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? PokemonIds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Monotype = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CircuitId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EventOccurrenceId = null) : IClientRequest;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EventOccurrenceId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SanctuaryCaptureSpecies = null) : IClientRequest;
 public sealed record LeagueStartRequest(IReadOnlyList<string> PokemonIds,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Rematch = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CircuitId = null) : IClientRequest;

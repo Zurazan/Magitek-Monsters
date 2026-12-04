@@ -71,13 +71,13 @@ public static class BattleLayout
         return new(badge, badge * count + gap * (count - 1), 18 * scale, width < 340 * scale);
     }
 
-    public static BattleConsoleLayout Console(float width, float height, float scale, bool doubles, bool itemTray = false)
+    public static BattleConsoleLayout Console(float width, float height, float scale, bool doubles, bool itemTray = false, bool showLog = true)
     {
         width = float.IsFinite(width) ? Math.Max(1, width) : 1;
         height = float.IsFinite(height) ? Math.Max(1, height) : 1;
         scale = float.IsFinite(scale) ? Math.Clamp(scale, 0.5f, 4f) : 1;
         var gap = 6 * scale;
-        var log = Math.Min(Math.Clamp(width * 0.28f, 190 * scale, 300 * scale), width * 0.38f);
+        var log = showLog ? Math.Min(Math.Clamp(width * 0.28f, 190 * scale, 300 * scale), width * 0.38f) : 0;
         var header = (itemTray ? 40 : 44) * scale;
         var latest = (itemTray ? 18 : 24) * scale;
         var field = Math.Clamp(height - header - latest - (doubles ? 214 : 210) * scale - 3 * gap, 100 * scale, 180 * scale);
@@ -105,6 +105,12 @@ public static class BattleLayout
         if (switchSlot > 0) return $"switch {switchSlot}";
         if (active is null || moveIndex < 0 || moveIndex >= active.Moves.Count) return null;
         var zMove = modifier == "zmove" ? active.CanZMove?.ElementAtOrDefault(moveIndex) : null;
+        if (modifier == "dynamax")
+        {
+            var max = active.MaxMoves?.MaxMoves.ElementAtOrDefault(moveIndex);
+            if (max is null || max.Disabled || !HasUsablePp(active.Moves[moveIndex]) || max.LegalTargets.Count > 0 && !max.LegalTargets.Contains(target)) return null;
+            return $"move {moveIndex + 1}" + (max.LegalTargets.Count == 0 ? "" : $" {target}") + (active.CanDynamax ? " dynamax" : "");
+        }
         if (!CanMove(active.Moves[moveIndex], modifier == "zmove", zMove)) return null;
         var targets = modifier == "zmove" ? zMove!.LegalTargets : active.Moves[moveIndex].LegalTargets;
         if (targets.Count > 0 && !targets.Contains(target)) return null;

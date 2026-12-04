@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Models;
 using MagitekMonsters.Services;
@@ -8,6 +9,9 @@ namespace MagitekMonsters.Windows;
 public sealed partial class MainWindow
 {
     private static readonly (string Label, string Id)[] MartCategories = BagInventory.Pockets[..^1];
+    private static readonly (string Label, string Id)[] TokenCategories =
+        [("All", ""), ("Poké Balls", "ball"), ("Backgrounds", TrainerCard.BackgroundCategory), ("Foils", TrainerCard.FoilCategory),
+            ("Send-out effects", TrainerCard.SendOutCategory)];
     private ShopCatalogBrowser<ShopItemDto>? moneyCatalog, tokenCatalog;
     private ShopCatalogBrowser<ShopItemDto> MoneyCatalog => moneyCatalog ??= new(item => item.Id, DrawCatalogArtwork);
     private ShopCatalogBrowser<ShopItemDto> TokenCatalog => tokenCatalog ??= new(item => item.Id, DrawCatalogArtwork);
@@ -29,6 +33,9 @@ public sealed partial class MainWindow
         pendingPrizePurchase = null;
         requestExchangePurchase = false;
         openCollectionExchange = false;
+        requestedCosmeticPreview = previewCosmeticId = null;
+        previewBackgroundId = previewFoilId = "";
+        requestedSendOutPreview = activeSendOutPreview = null;
     }
 
     private void DrawCompactShop()
@@ -69,21 +76,65 @@ public sealed partial class MainWindow
         ImGui.EndDisabled();
         ImGui.Spacing();
         if (!rankTokensOnly) browser.DrawCategories(MartCategories);
-        browser.DrawSearch("Search items, descriptions or moves...");
+        else if (shop.Any(item => TrainerCard.IsCosmetic(item.Category))) browser.DrawCategories(TokenCategories);
+        browser.DrawSearch(rankTokensOnly ? "Search Rank Token rewards..." : "Search items, descriptions or moves...");
         var items = GetMartItems(rankTokensOnly, browser.Category, browser.Search);
         browser.Draw(items, "items", Tile, Details, Buy, CatalogFooterHeight(quantities: true));
         ImGui.PopID();
+        if (rankTokensOnly)
+        {
+            DrawShopCosmeticPreview();
+            DrawSendOutPreview();
+        }
 
         CatalogTile Tile(ShopItemDto item) => new(item.Name, item.Description, item.Id, null, CatalogPrice(currency, item.Price),
-            $"Bag {InventoryCount(item.Id):N0}", CompanionMuted);
+            TrainerCard.IsCosmetic(item.Category) ? InventoryCount(item.Id) > 0 ? "Unlocked" : "Permanent unlock" : $"Bag {InventoryCount(item.Id):N0}",
+            CompanionMuted, WideArtwork: TrainerCard.IsCosmetic(item.Category));
 
-        static void Details(ShopItemDto item) => DrawItemCatalogDetails(item, item.Description,
-            item.BpPrice is int bp ? $"Also available for {bp:N0} BP in Battle Frontier." : null);
+        void Details(ShopItemDto item)
+        {
+            if (!TrainerCard.IsCosmetic(item.Category))
+            {
+                DrawItemCatalogDetails(item, item.Description, item.BpPrice is int bp ? $"Also available for {bp:N0} BP in Battle Frontier." : null);
+                return;
+            }
+            if (item.Category == TrainerCard.SendOutCategory)
+            {
+                ImGui.TextDisabled("Poké Ball send-out effect");
+                DrawGoalText(item.Description, CompanionMuted);
+                if (DrawAccentSmallButton("Preview send-out", CompanionAccent)) requestedSendOutPreview = item.Id;
+                return;
+            }
+            ImGui.TextDisabled(item.Category == TrainerCard.BackgroundCategory ? "Trainer Card background" : "Trainer Card foil");
+            DrawGoalText(item.Description, CompanionMuted);
+            if (DrawAccentSmallButton("Preview on my card", CompanionAccent)) requestedCosmeticPreview = item.Id;
+        }
 
         void Buy(ShopItemDto item)
         {
-            var cost = new CatalogCost(item.Price, item.MaxOwned, InventoryCount(item.Id), balance, currency);
-            if (DrawCatalogPurchase(cost, MartQuantities, ref browser.Quantity, busy || pendingShopPurchase is not null) is not int quantity) return;
+            var owned = InventoryCount(item.Id);
+            var disabled = busy || pendingShopPurchase is not null;
+            int quantity;
+            if (TrainerCard.IsCosmetic(item.Category))
+            {
+                if (owned > 0)
+                {
+                    ImGui.TextColored(PokemonGreen, "Unlocked");
+                    if (DrawAccentSmallButton("Open card appearance", CompanionAccent)) OpenCardAppearance();
+                    return;
+                }
+                var quote = MartCatalog.Quote(item, owned, 1, balance);
+                DrawClippedText(CatalogPrice(currency, item.Price), ImGui.GetContentRegionAvail().X, PokemonYellow);
+                DrawCatalogBalance(currency, quote, ImGui.GetContentRegionAvail().X);
+                if (!DrawCatalogBuyButton("Unlock", quote, disabled)) return;
+                quantity = 1;
+            }
+            else
+            {
+                var cost = new CatalogCost(item.Price, item.MaxOwned, owned, balance, currency);
+                if (DrawCatalogPurchase(cost, MartQuantities, ref browser.Quantity, disabled) is not int count) return;
+                quantity = count;
+            }
             pendingPurchase = item;
             pendingPurchaseQuantity = quantity;
             requestPurchase = true;

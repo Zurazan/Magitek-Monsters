@@ -141,7 +141,7 @@ public sealed partial class MainWindow
                         [("BP Exchange", () => OpenFrontier(exchange: true))]);
                     break;
                 case WalletCurrency.RankTokens:
-                    DrawWalletWays("Earn tokens on ranked promotions and at season end.", "Legendary Sanctuary permits and Master Balls.",
+                    DrawWalletWays("Earn tokens on ranked promotions and at season end.", "Sanctuary permits, Master Balls and Trainer Card cosmetics.",
                         [("Play Ranked", () => { onlineView = pvpModeIndex = 1; pvpTeamError = string.Empty; mainSection = 4; })],
                         [("RT Exchange", () => OpenCurrencyShop("Rank Token Exchange")), ("Sanctuaries", () => mainSection = 9)]);
                     break;

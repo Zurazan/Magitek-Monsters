@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MagitekMonsters.Contracts;
 using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
@@ -202,6 +203,8 @@ public sealed partial class MainWindow
     private void ApplyBattleResponse(BattleSnapshotDto next, string? choice = null)
     {
         if (LiveStateOrder.IsOlder(next, battle)) return;
+        if (next.CaptureBallId is null && next.CaptureShakes is not null && choice?.StartsWith("ball ", StringComparison.Ordinal) == true)
+            next.CaptureBallId = BattleChoiceRequest.InventoryItem(choice);
         if (next.Id != battle?.Id) eventBattleId = sanctuaryCaptureBattleId = string.Empty;
         if (next.Kind == "wild" && trainer?.ActiveEncounter is { } encounter && encounter.Id == next.Id)
         {
@@ -215,8 +218,7 @@ public sealed partial class MainWindow
         if (next.FrontierId is null && next.LeagueId is null)
             foreach (var vital in next.PartyVitals)
                 if (trainer.Party.FirstOrDefault(pokemon => pokemon.Id == vital.PokemonId) is { } pokemon) pokemon.Vitals = vital;
-        var parts = choice?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
-        if (parts.Length >= 2 && parts[0] is "item" or "ball") ConsumeLocalItem(parts[1]);
+        if (BattleChoiceRequest.InventoryItem(choice) is { } item) ConsumeLocalItem(item);
         if (next.Status != "active") refreshState.Trainer();
     }
 

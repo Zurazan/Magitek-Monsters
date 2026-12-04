@@ -15,31 +15,32 @@ public sealed partial class MainWindow
     private MoveEffectAnchor[]? moveEffectAnchors;
     private ImDrawListPtr moveEffectLayer;
     private int lastMoveEffectFrame;
+    private bool lastMoveAnimationsEnabled;
+    private string? lastBattleEffectsId;
 
-    private bool UpdateMoveEffects(string id, int revision, IReadOnlyList<string> log, Func<BattleCombatantDto?[]>? readActors)
+    private bool UpdateMoveEffects(string id, int revision, IReadOnlyList<string> log, Func<BattleCombatantDto?[]>? readActors,
+        BattleBallPlayback? balls = null)
     {
-        moveEffectFrame = null;
-        if (!plugin.Configuration.BattleMoveAnimationsEnabled || Plugin.PluginInterface?.UiBuilder?.ShouldUseReducedMotion == true)
-        {
-            battleMoveEffects?.Reset();
-            return false;
-        }
-
         var frame = ImGui.GetFrameCount();
         var playback = battleMoveEffects ??= new();
-        if (frame > lastMoveEffectFrame + 1) playback.Reset();
+        var animate = plugin.Configuration.BattleMoveAnimationsEnabled && Plugin.PluginInterface?.UiBuilder?.ShouldUseReducedMotion != true;
+        if (frame > lastMoveEffectFrame + 1 || animate != lastMoveAnimationsEnabled) playback.Reset();
         lastMoveEffectFrame = frame;
+        lastMoveAnimationsEnabled = animate;
         var now = ImGui.GetTime();
-        playback.Observe(id, revision, log, now, readActors);
+        playback.Observe(id, revision, log, now, readActors, animate, lastBattleEffectsId != id, animate ? balls : null);
+        lastBattleEffectsId = id;
         moveEffectFrame = playback.Frame(now);
         return moveEffectFrame is not null;
     }
 
-    private string? MoveEffectMessage => moveEffectFrame is { Cue: var cue } ? $"{cue.SourceName} used {cue.MoveName}!" : null;
+    private string? MoveEffectMessage => moveEffectFrame?.Cue is { } cue ? $"{cue.SourceName} used {cue.MoveName}!" : null;
+
+    private bool HasFieldEffects => moveEffectFrame is { Cue: not null } or { Balls: not null };
 
     private void BeginMoveEffectField()
     {
-        if (moveEffectFrame is null) return;
+        if (!HasFieldEffects) return;
         moveEffectAnchors ??= new MoveEffectAnchor[8];
         Array.Clear(moveEffectAnchors);
         moveEffectLayer = ImGui.GetWindowDrawList();
@@ -47,13 +48,18 @@ public sealed partial class MainWindow
 
     private void MarkMoveEffectActor(int slot, Vector2 center, float size)
     {
-        if (moveEffectFrame is not null && moveEffectAnchors is not null && (uint)slot < (uint)moveEffectAnchors.Length)
+        if (HasFieldEffects && moveEffectAnchors is not null && (uint)slot < (uint)moveEffectAnchors.Length)
             moveEffectAnchors[slot] = new(center, size);
     }
 
     private void DrawBattleMoveSprite(int slot, string species, string name, bool shiny, Vector2 size)
     {
-        if (moveEffectFrame is not { } frame)
+        if (moveEffectFrame is { Balls: { } balls } ballFrame)
+        {
+            DrawBallAnimationActor(slot, species, shiny, size, balls, ballFrame.Progress);
+            return;
+        }
+        if (moveEffectFrame is not { Cue: { } cue } frame)
         {
             DrawPokemonBattleImage(species, shiny, size);
             return;
@@ -62,8 +68,8 @@ public sealed partial class MainWindow
         var origin = ImGui.GetCursorScreenPos();
         var center = origin + size / 2;
         MarkMoveEffectActor(slot, center, size.X);
-        var source = slot == frame.Cue.Source && string.Equals(frame.Cue.SourceName, name, StringComparison.Ordinal);
-        var target = Array.IndexOf(frame.Cue.Targets, slot) >= 0;
+        var source = slot == cue.Source && string.Equals(cue.SourceName, name, StringComparison.Ordinal);
+        var target = Array.IndexOf(cue.Targets, slot) >= 0;
         var actor = source ? "@source" : target ? "@target" : null;
         if (actor is null)
         {
@@ -73,7 +79,7 @@ public sealed partial class MainWindow
         ImGui.Dummy(size);
         if (GetBattleSprite(species, shiny) is not { } sprite) return;
 
-        var direction = frame.Cue.Source < 4 ? 1f : -1f;
+        var direction = cue.Source < 4 ? 1f : -1f;
         var alpha = 1f;
         var position = center;
         var fittedSize = size;
@@ -93,13 +99,18 @@ public sealed partial class MainWindow
 
     private void DrawMoveEffectField(Vector2 min, Vector2 max, Vector2 clipMin, Vector2 clipMax)
     {
-        if (moveEffectFrame is not { } frame || moveEffectAnchors is not { } anchors) return;
+        if (moveEffectFrame is { Balls: { } balls } ballFrame && moveEffectAnchors is { } ballAnchors)
+        {
+            DrawBallAnimationField(Vector2.Max(min, clipMin), Vector2.Min(max, clipMax), ballAnchors, balls, ballFrame.Progress);
+            return;
+        }
+        if (moveEffectFrame is not { Cue: { } cue } frame || moveEffectAnchors is not { } anchors) return;
         min = Vector2.Max(min, clipMin);
         max = Vector2.Min(max, clipMax);
-        if (min.X >= max.X || min.Y >= max.Y || anchors[frame.Cue.Source].Size <= 0) return;
-        var source = anchors[frame.Cue.Source];
+        if (min.X >= max.X || min.Y >= max.Y || anchors[cue.Source].Size <= 0) return;
+        var source = anchors[cue.Source];
         moveEffectLayer.PushClipRect(min, max, false);
-        foreach (var slot in frame.Cue.Targets)
+        foreach (var slot in cue.Targets)
         {
             var target = anchors[slot];
             if (target.Size <= 0) continue;
@@ -107,7 +118,7 @@ public sealed partial class MainWindow
             var direction = target.Center.X >= source.Center.X ? 1f : -1f;
             if (frame.Tracks.Length == 0)
             {
-                DrawMoveEffectFallback(frame.Cue.Blocked ? "miss" : "impact", target.Center, new Vector2(36 * unit), 1 - frame.Progress);
+                DrawMoveEffectFallback(cue.Blocked ? "miss" : "impact", target.Center, new Vector2(36 * unit), 1 - frame.Progress);
                 continue;
             }
             foreach (var track in frame.Tracks)
@@ -135,6 +146,39 @@ public sealed partial class MainWindow
             }
         }
         moveEffectLayer.PopClipRect();
+    }
+
+    private void DrawBattleStatCaptions(int slot, string name, Vector2 center)
+    {
+        if (moveEffectFrame is not { Captions: { } captions, CaptionOffset: var offset } || captions[slot] is not { } card) return;
+        var count = Math.Min(BattleMoveEffects.CaptionsPerCard, card.Length - offset);
+        if (count <= 0) return;
+
+        var draw = ImGui.GetWindowDrawList();
+        var scale = CompanionScale;
+        var padding = new Vector2(6, 3) * scale;
+        var min = draw.GetClipRectMin() + new Vector2(3 * scale);
+        var max = draw.GetClipRectMax() - new Vector2(3 * scale);
+        if (max.X - min.X <= 2 * padding.X || max.Y <= min.Y) return;
+        var height = ImGui.GetTextLineHeight() + 2 * padding.Y;
+        var gap = 2 * scale;
+        var total = count * height + (count - 1) * gap;
+        var y = Math.Clamp(center.Y - total / 2, min.Y, Math.Max(min.Y, max.Y - total));
+        for (var index = offset; index < offset + count; index++)
+        {
+            var change = card[index];
+            if (!string.Equals(change.Actor, name, StringComparison.Ordinal)) continue;
+            var textWidth = ImGui.CalcTextSize(change.Text).X;
+            var fontScale = Math.Min(1, (max.X - min.X - 2 * padding.X) / Math.Max(1, textWidth));
+            var width = textWidth * fontScale + 2 * padding.X;
+            var position = new Vector2(Math.Clamp(center.X - width / 2, min.X, Math.Max(min.X, max.X - width)), y);
+            var color = change.Direction > 0 ? PokemonGreen : change.Direction < 0 ? PokemonRed : CompanionAccent;
+            draw.AddRectFilled(position, position + new Vector2(width, height), ImGui.GetColorU32(new Vector4(.07f, .09f, .13f, .97f)), 4 * scale);
+            draw.AddRect(position, position + new Vector2(width, height), ImGui.GetColorU32(color with { W = .75f }), 4 * scale);
+            draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * fontScale, position + padding + new Vector2(0, ImGui.GetTextLineHeight() * (1 - fontScale) / 2),
+                ImGui.GetColorU32(color), change.Text);
+            y += height + gap;
+        }
     }
 
     private void DrawMoveEffectFallback(string effect, Vector2 center, Vector2 size, float alpha)

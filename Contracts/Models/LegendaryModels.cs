@@ -22,10 +22,13 @@ public sealed class LegendaryBossDto
 {
     public RaidProgressDto? Raid { get; set; }
     public List<string> Moves { get; set; } = [];
+    public List<List<string>> TeamMoves { get; set; } = [];
+    public string GameType { get; set; } = string.Empty;
     public string Id { get; set; } = string.Empty;
     public string Species { get; set; } = string.Empty;
     public int DexNumber { get; set; }
     public int CaptureLevel { get; set; }
+    public List<string> CaptureSpecies { get; set; } = [];
     public string Category { get; set; } = string.Empty;
     public int Price { get; set; }
     public bool Final { get; set; }

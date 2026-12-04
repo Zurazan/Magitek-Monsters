@@ -20,6 +20,7 @@ public sealed partial class MainWindow
 
     private void ResetTrainerProfiles()
     {
+        openCardAppearance = false;
         ResetShowcase();
         badgeCaseRegionId = "";
         expandedBadgeCaseLineup = null;
@@ -33,6 +34,7 @@ public sealed partial class MainWindow
         trainerCardDirty = false;
         trainerProfileId = trainerProfileError = string.Empty;
         viewedTrainerProfile = null;
+        requestedSendOutPreview = activeSendOutPreview = null;
         openTrainerProfileTab = false;
         openTrainerWallet = false;
         walletCurrency = WalletCurrency.Yen;
@@ -56,6 +58,9 @@ public sealed partial class MainWindow
     private async Task PublishTrainerCard()
     {
         var choice = trainerCardDraft!.Copy();
+        choice.BackgroundId = TrainerCard.ResolveCosmetic(choice.BackgroundId, TrainerCard.BackgroundCategory, trainer!.TitleIds);
+        choice.FoilId = TrainerCard.ResolveCosmetic(choice.FoilId, TrainerCard.FoilCategory, trainer.TitleIds);
+        choice.SendOutEffectId = TrainerCard.ResolveCosmetic(choice.SendOutEffectId, TrainerCard.SendOutCategory, trainer.TitleIds);
         if (regionalLeagues.Count > 0)
         {
             var resolved = TrainerCard.Resolve(trainer!, choice, regionalLeagues);

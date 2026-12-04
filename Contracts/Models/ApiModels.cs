@@ -484,6 +484,7 @@ public sealed class OpponentCatalogDto
 
 public sealed class OpponentDto
 {
+    public string? GameType { get; set; }
     public string? RegionId { get; set; }
     public string? MilestoneId { get; set; }
     public string? RegionalRole { get; set; }
@@ -560,6 +561,9 @@ public sealed class BattleSnapshotDto
     public string Kind { get; set; } = string.Empty;
     public int? Revision { get; set; }
     public int? CaptureShakes { get; set; }
+    public string? CaptureBallId { get; set; }
+    public string? PlayerSendOutEffectId { get; set; }
+    public string? OpponentSendOutEffectId { get; set; }
     public string Id { get; set; } = string.Empty;
     public string OpponentId { get; set; } = string.Empty;
     public string OpponentName { get; set; } = string.Empty;
@@ -575,6 +579,7 @@ public sealed class BattleSnapshotDto
     public int RewardCurrency { get; set; }
     public int RewardExperience { get; set; }
     public string? ChoiceDeadline { get; set; }
+    public bool CanUndoChoice { get; set; }
 }
 
 public sealed record BattleHazardDto(string Id, int Layers);
@@ -587,7 +592,9 @@ public sealed class BattleHazardsDto
 
 public sealed class BattleCombatantDto
 {
+    public string? Pokeball { get; set; }
     public string TeraType { get; set; } = string.Empty;
+    public Dictionary<string, int>? StatStages { get; set; }
     public string Ident { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Species { get; set; } = string.Empty;
@@ -613,6 +620,7 @@ public sealed class BattleActiveDto
 {
     public bool Trapped { get; set; }
     public bool PassRequired { get; set; }
+    public bool CanUseBag { get; set; }
     public bool CanMegaEvo { get; set; }
     public bool CanUltraBurst { get; set; }
     public bool CanDynamax { get; set; }

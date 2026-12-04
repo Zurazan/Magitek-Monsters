@@ -42,7 +42,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var typeHints = configuration.MoveTypeHintsEnabled;
         if (ImGui.Checkbox("Move type effectiveness badges", ref typeHints)) { configuration.MoveTypeHintsEnabled = typeHints; configuration.Save(); }
         var moveAnimations = configuration.BattleMoveAnimationsEnabled;
-        if (ImGui.Checkbox("Battle move animations", ref moveAnimations)) { configuration.BattleMoveAnimationsEnabled = moveAnimations; configuration.Save(); }
+        if (ImGui.Checkbox("Battle animations", ref moveAnimations)) { configuration.BattleMoveAnimationsEnabled = moveAnimations; configuration.Save(); }
         ImGui.Spacing();
         DrawBattleLogs();
         ImGui.Spacing();

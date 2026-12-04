@@ -34,13 +34,22 @@ public sealed partial class MainWindow
         var textX = ImGui.GetCursorScreenPos().X;
         DrawClippedGenderedPokemonText(pokemon.Name, pokemon.Gender, textWidth, Vector4.One, $" / Lv. {pokemon.Level}");
         ImGui.SetCursorScreenPos(new(textX, origin.Y + ImGui.GetTextLineHeight() + 2 * CompanionScale));
-        DrawClippedText(hp.Label, textWidth, CompanionMuted);
+        var stages = pokemon.Fainted ? null : pokemon.StatStages;
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var showStages = stages is { Count: > 0 } && textWidth > ImGui.CalcTextSize("Stats").X * 2 + gap;
+        var hpWidth = showStages ? Math.Min(ImGui.CalcTextSize(hp.Label).X, textWidth * .55f) : textWidth;
+        DrawClippedText(hp.Label, hpWidth, CompanionMuted);
         if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{pokemon.Species}\n{string.Join(" / ", SpeciesDisplayCatalog.Get(pokemon.Species)?.Types ?? [])}\n{hp.Label}");
+        if (showStages)
+        {
+            ImGui.SameLine();
+            DrawBattleStatStages(stages!, textWidth - hpWidth - gap);
+        }
         ImGui.SetCursorScreenPos(new(origin.X, origin.Y + Math.Max(art, ImGui.GetTextLineHeight() * 2 + 2 * CompanionScale)));
         DrawProgressBar(hp.Ratio, new Vector2(-1, 4 * CompanionScale), "", HpBarRed);
     }
 
-    private void DrawConsoleMedicine(BattleSnapshotDto current, List<BattleSidePokemonDto> party)
+    private void DrawConsoleMedicine(BattleSnapshotDto current, List<BattleSidePokemonDto> party, Action<string, string>? queueChoice = null)
     {
         if (current.Rules?.BagLimit is int limit && current.BagActionsUsed >= limit)
         {
@@ -127,7 +136,8 @@ public sealed partial class MainWindow
         {
             var gridEnd = targetY + rows * (targetHeight + gap);
             ImGui.SetCursorScreenPos(new(targetX, gridEnd));
-            DrawClippedText("One item uses your turn. Choose any eligible party member.", size.X - itemWidth - gap, CompanionMuted);
+            DrawClippedText(queueChoice is null ? "One item uses your turn. Choose any eligible party member."
+                : "This item uses one Pokémon's action.", size.X - itemWidth - gap, CompanionMuted);
             footerY = Math.Min(footerY, gridEnd + line + gap * 2);
         }
         var target = party.ElementAtOrDefault(battleMedicineTarget);
@@ -168,11 +178,14 @@ public sealed partial class MainWindow
         }
         else DrawClippedText(preview, size.X, target is null ? PokemonOrange : CompanionAccent);
         ImGui.BeginDisabled(command is null);
-        if (DrawAccentButton($"Use {selected.Name}##UseMedicine", new Vector2(wide ? buttonWidth : -1, frame), CompanionAccent) && command is not null)
-            Run(() => ChooseBattle(command), $"Using {selected.Name}...");
+        if (DrawAccentButton($"{(queueChoice is null ? "Use" : "Select")} {selected.Name}##UseMedicine", new Vector2(wide ? buttonWidth : -1, frame), CompanionAccent) && command is not null)
+        {
+            if (queueChoice is null) Run(() => ChooseBattle(command), $"Using {selected.Name}...");
+            else if (target is not null) queueChoice(command, $"{selected.Name} → {CleanIdent(target.Ident)}");
+        }
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip($"{selected.Name} x{InventoryCount(selected.Id):N0}\n{preview}\nUses one item and your turn. PvE only.");
+            ImGui.SetTooltip($"{selected.Name} x{InventoryCount(selected.Id):N0}\n{preview}\n{(queueChoice is null ? "Uses one item and your turn." : "Uses one Pokémon's action.")}");
     }
 
     private void DrawConsoleCatch(BattleSnapshotDto current)

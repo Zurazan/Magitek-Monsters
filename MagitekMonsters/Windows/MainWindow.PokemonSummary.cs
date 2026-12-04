@@ -422,22 +422,45 @@ public sealed partial class MainWindow
             return;
         }
         if (options.Any(entry => entry.ReadyWithoutEnvironment.HasValue)) ImGui.TextWrapped(evolutionEnvironmentLabel);
-        var selected = summaryEvolution is { } route
-            ? options.FirstOrDefault(option => route == (option.TargetSpecies, option.TargetAppearance))
-            : options.FirstOrDefault(option => option.Ready) ?? options[0];
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##EvolutionTarget", selected is null ? "Choose a route" : EvolutionLabel(selected.TargetSpecies)))
+        var stored = summaryEvolution is { } route ? options.FirstOrDefault(option => route == (option.TargetSpecies, option.TargetAppearance)) : null;
+        var selected = stored ?? options.FirstOrDefault(option => option.Ready) ?? options[0];
+        if (options.Length == 2)
         {
-            for (var index = 0; index < options.Length; index++)
+            var scale = CompanionScale;
+            var width = ImGui.GetContentRegionAvail().X;
+            if (ImGui.BeginTable("EvolutionRoutes", width >= 340 * scale ? 2 : 1, ImGuiTableFlags.SizingStretchSame))
             {
-                var option = options[index];
-                if (!ImGui.Selectable($"{EvolutionLabel(option.TargetSpecies)} / {(option.Ready ? "Ready" : "Requirements")}##{index}", option == selected)) continue;
-                selected = option;
-                summaryEvolution = (option.TargetSpecies, option.TargetAppearance);
+                for (var index = 0; index < options.Length; index++)
+                {
+                    ImGui.TableNextColumn();
+                    var option = options[index];
+                    var name = EvolutionLabel(option.TargetSpecies);
+                    var label = $"{name}\n{option.Requirement}";
+                    if (ImGui.CalcTextSize(label).X + 2 * ImGui.GetStyle().FramePadding.X > ImGui.GetContentRegionAvail().X)
+                        label = $"{name}\n{(option.Ready ? "Ready" : "View requirements")}";
+                    var color = option == selected ? CompanionAccent : option.Ready ? PokemonGreen : CompanionMuted;
+                    if (DrawAccentButton($"{label}##EvolutionRoute{index}", new Vector2(-1, ImGui.GetTextLineHeight() * 2 + 10 * scale), color))
+                        SelectRoute(option);
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{name}\n{option.Requirement}");
+                }
+                ImGui.EndTable();
             }
-            ImGui.EndCombo();
         }
-        if (selected is null) return;
+        else if (options.Length > 2)
+        {
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.BeginCombo("##EvolutionTarget", EvolutionLabel(selected.TargetSpecies)))
+            {
+                for (var index = 0; index < options.Length; index++)
+                {
+                    var option = options[index];
+                    if (ImGui.Selectable($"{EvolutionLabel(option.TargetSpecies)} / {(option.Ready ? "Ready" : "Requirements")}##{index}", option == selected))
+                        SelectRoute(option);
+                }
+                ImGui.EndCombo();
+            }
+        }
+        else ImGui.TextColored(CompanionAccent, EvolutionLabel(selected.TargetSpecies));
         var appearance = selected.TargetAppearance.Length > 0 ? selected.TargetAppearance : selected.TargetSpecies;
         DrawPokemonIcon(appearance, pokemon.Shiny, new Vector2(42 * CompanionScale));
         ImGui.SameLine();
@@ -454,5 +477,11 @@ public sealed partial class MainWindow
         if (DrawAccentButton("Confirm evolution", Vector2.Zero, PokemonGreen))
             Run(() => EvolvePokemon(pokemon.Id, target), $"Evolving {pokemon.Nickname}...");
         ImGui.EndDisabled();
+
+        void SelectRoute(EvolutionOptionDto option)
+        {
+            selected = option;
+            summaryEvolution = (option.TargetSpecies, option.TargetAppearance);
+        }
     }
 }

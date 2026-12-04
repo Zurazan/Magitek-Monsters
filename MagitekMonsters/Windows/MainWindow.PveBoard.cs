@@ -77,9 +77,9 @@ public sealed partial class MainWindow
         ImGui.SetCursorScreenPos(min + new Vector2(12, 10) * scale);
         ImGui.BeginGroup();
         DrawClippedText(opponent.Name, width, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        DrawClippedText($"{(cleared ? "CLEARED" : reason is null ? "READY" : "LOCKED")} / Lv. {opponent.RecommendedLevel} / {opponent.TeamSize} Pokémon",
-            width, cleared ? PokemonGreen : reason is null ? CompanionAccent : CompanionMuted);
-        DrawClippedText($"{opponent.TrainerClass} / Difficulty {opponent.Difficulty}/5", width, CompanionMuted);
+        DrawPveFormatLine($"{(cleared ? "CLEARED" : reason is null ? "READY" : "LOCKED")} / Lv. {opponent.RecommendedLevel}",
+            width, opponent.GameType == "doubles", cleared ? PokemonGreen : reason is null ? CompanionAccent : CompanionMuted);
+        DrawClippedText($"{opponent.TeamSize} Pokémon / Difficulty {opponent.Difficulty}/5 / {opponent.TrainerClass}", width, CompanionMuted);
         DrawPveTeamStrip(opponent.TeamSpecies.ToArray(), width);
         ImGui.SetCursorScreenPos(new Vector2(min.X + 12 * scale, max.Y - 10 * scale - line));
         var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
@@ -88,6 +88,31 @@ public sealed partial class MainWindow
         ImGui.GetWindowDrawList().PopClipRect();
         ImGui.SetCursorScreenPos(after);
         return clicked;
+    }
+
+    private static void DrawPveFormatLine(string title, float width, bool doubles, Vector4 color)
+    {
+        var format = doubles ? "Doubles" : "Singles";
+        var accent = doubles ? PokemonOrange : CompanionMuted;
+        var scale = CompanionScale;
+        var padding = 6 * scale;
+        var badgeWidth = ImGui.CalcTextSize(format).X + 2 * padding;
+        var available = width - badgeWidth - 5 * scale;
+        if (available < 20 * scale)
+        {
+            DrawClippedText(format, width, accent);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(title);
+            return;
+        }
+
+        var start = ImGui.GetCursorScreenPos();
+        DrawClippedText(title, available, color);
+        var min = start + new Vector2(width - badgeWidth, -scale);
+        var max = start + new Vector2(width, ImGui.GetTextLineHeight() + scale);
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(accent with { W = doubles ? .19f : .10f }), 3 * scale);
+        draw.AddRect(min, max, ImGui.GetColorU32(accent with { W = doubles ? .65f : .29f }), 3 * scale);
+        draw.AddText(min + new Vector2(padding, scale), ImGui.GetColorU32(accent), format);
     }
 
     private static bool DrawPveCardSurface(string id, float height, bool selected, out Vector2 min, out Vector2 max, out Vector2 after, bool interactive = true)
@@ -138,7 +163,7 @@ public sealed partial class MainWindow
                 ImGui.TableSetupColumn("Trainer", ImGuiTableColumnFlags.WidthStretch);
                 if (!stacked) ImGui.TableSetupColumn("Prepare", ImGuiTableColumnFlags.WidthFixed, 155 * scale);
                 ImGui.TableNextColumn();
-                DrawClippedText(opponent.Name, ImGui.GetContentRegionAvail().X, CompanionAccent);
+                DrawPveFormatLine(opponent.Name, ImGui.GetContentRegionAvail().X, opponent.GameType == "doubles", CompanionAccent);
                 DrawClippedText(reason ?? $"Medicine: {(opponent.BagLimit is int limit ? $"{limit} actions" : "unrestricted")}",
                     ImGui.GetContentRegionAvail().X, reason is null ? CompanionMuted : PokemonYellow);
                 DrawClippedText($"{trainer!.PveProgress.Medals.Count(entry => entry.OpponentId == opponent.Id)}/21 medals / {(trainer.PveProgress.DefeatedOpponentIds.Contains(opponent.Id) ? "Medal challenges unlocked" : "Clear once to unlock medals")}", ImGui.GetContentRegionAvail().X, CompanionMuted);

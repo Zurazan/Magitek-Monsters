@@ -28,32 +28,48 @@ public sealed partial class MainWindow
         battleMenuBattleId = current.Id;
         var scale = CompanionScale;
         var available = ImGui.GetContentRegionAvail();
-        var layout = BattleLayout.Console(available.X, available.Y, scale, current.GameType == "doubles", !pvp && current.Status == "active" && battleMenu is BattleMenu.Bag or BattleMenu.Catch);
-        var playingMove = UpdateMoveEffects(current.Id, current.Revision ?? 0, current.Log, () => ConsoleCombatants(current));
+        var doubles = current.GameType == "doubles";
+        var preview = pvp && current.Status == "active" && (current.Request?.TeamPreview == true || current.Turn == 0 && current.PlayerActive is null);
+        var planning = doubles && current.Status == "active" && !preview;
+        if (planning && current.Request is { Wait: not true }) ObserveDoublesRequest(current);
+        var tray = !pvp && current.Status == "active" && (doubles
+            ? planning && !forced && current.Request is { Wait: not true } && doublesMenu == BattleMenu.Bag
+            : battleMenu is BattleMenu.Bag or BattleMenu.Catch);
+        var layout = BattleLayout.Console(available.X, available.Y, scale, doubles, tray, !planning || doublesLogOpen);
+        var wild = current.Kind == "wild";
+        BattleBallCue? capture = wild && current.CaptureShakes is >= 0 and <= 4
+            ? new(4, BattleBallCue.Ball(current.CaptureBallId), CaptureShakes: current.CaptureShakes) : null;
+        var playerEffect = pvp ? current.PlayerSendOutEffectId : EquippedSendOutEffect();
+        var balls = new BattleBallPlayback(wild, !preview && current.Status == "active" && current.Turn == 1, capture,
+            playerEffect, current.OpponentSendOutEffectId);
+        var showingEffects = UpdateMoveEffects(current.Id, current.Revision ?? 0, current.Log, () => ConsoleCombatants(current), balls);
         var origin = ImGui.GetCursorPos();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("BattleConsoleMain", new Vector2(layout.MainWidth, available.Y), false, FixedBattlePanel);
-        if (current.Status != "active" && (playingMove || !pvp))
+        if (current.Status != "active" && (showingEffects || !pvp))
         {
-            if (playingMove)
+            if (showingEffects)
             {
-                DrawClippedText(MoveEffectMessage ?? string.Empty, layout.MainWidth, CompanionAccent);
+                if ((MoveEffectMessage ?? BallEffectMessage) is { } message) DrawClippedText(message, layout.MainWidth, CompanionAccent);
                 ImGui.SetCursorPosY(layout.HeaderHeight + layout.Gap);
                 DrawConsoleField(current, layout.FieldHeight);
             }
             else DrawBattleResults(current);
         }
-        else if (pvp && current.Status == "active" && (current.Request?.TeamPreview == true || current.Turn == 0 && current.PlayerActive is null)) DrawOnlinePreview(current);
-        else DrawBattleConsoleMain(current, pvp, layout, available.Y);
+        else if (preview) DrawOnlinePreview(current);
+        else DrawBattleConsoleMain(current, pvp, layout, available.Y, planning && !tray);
         ImGui.EndChild();
-        ImGui.SetCursorPos(origin + new Vector2(layout.MainWidth + layout.Gap, 0));
-        ImGui.BeginChild("BattleHistoryRail", new Vector2(layout.LogWidth, available.Y), false, FixedBattlePanel);
-        DrawCompanionBattleLog(current, available.Y);
-        ImGui.EndChild();
+        if (layout.LogWidth > 0)
+        {
+            ImGui.SetCursorPos(origin + new Vector2(layout.MainWidth + layout.Gap, 0));
+            ImGui.BeginChild("BattleHistoryRail", new Vector2(layout.LogWidth, available.Y), false, FixedBattlePanel);
+            DrawCompanionBattleLog(current, available.Y);
+            ImGui.EndChild();
+        }
         ImGui.PopStyleVar();
     }
 
-    private void DrawBattleConsoleMain(BattleSnapshotDto current, bool pvp, BattleConsoleLayout layout, float height)
+    private void DrawBattleConsoleMain(BattleSnapshotDto current, bool pvp, BattleConsoleLayout layout, float height, bool compactDoubles)
     {
         var scale = CompanionScale;
         ImGui.BeginChild("BattleConsoleHeader", new Vector2(0, layout.HeaderHeight), false, FixedBattlePanel);
@@ -65,7 +81,10 @@ public sealed partial class MainWindow
         ImGui.SetCursorPosY(layout.HeaderHeight + layout.Gap + layout.FieldHeight + layout.Gap);
         ImGui.BeginChild("BattleLatest", new Vector2(0, layout.LatestHeight), false, FixedBattlePanel);
         var latest = !string.IsNullOrWhiteSpace(current.Error) ? current.Error
-            : busy ? "Resolving your action..." : MoveEffectMessage ?? (current.Request?.Wait == true ? "Waiting for the next turn..." : "Choose your next action.");
+            : busy ? "Resolving your action..." : MoveEffectMessage ?? BallEffectMessage ?? (current.CanUndoChoice ? "Choice submitted."
+                : current.Request is null || current.Request.Wait == true ? "Waiting for the next turn..."
+                : current.GameType == "doubles" && current.Request.ForceSwitch?.Any(value => value) == true ? "Choose who to send in."
+                : "Choose your next action.");
         DrawClippedText(latest, ImGui.GetContentRegionAvail().X, string.IsNullOrWhiteSpace(current.Error) ? CompanionMuted : PokemonRed);
         ImGui.EndChild();
         ImGui.SetCursorPosY(Math.Min(height - layout.ActionHeight,
@@ -74,19 +93,23 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 3) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(3, 1) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(5, 2) * scale);
-        ImGui.BeginChild("BattleCommandDeck", new Vector2(0, layout.ActionHeight), true, FixedBattlePanel);
+        var deckHeight = compactDoubles ? Math.Min(layout.ActionHeight, 245 * scale) : layout.ActionHeight;
+        ImGui.BeginChild("BattleCommandDeck", new Vector2(0, deckHeight), true, FixedBattlePanel);
         DrawConsoleCommands(current, pvp);
         ImGui.EndChild();
         ImGui.PopStyleVar(4);
     }
 
-    private void DrawBattleConsoleHeader(BattleSnapshotDto current, bool pvp)
+    private void DrawBattleConsoleHeader(BattleSnapshotDto current, bool pvp, bool teamPreview = false)
     {
         var width = ImGui.GetContentRegionAvail().X;
         var buttons = new List<string> { "Help" };
         if (current.OpponentTeamSheet.Count > 0) buttons.Add("Team sheet");
+        var toggleLog = current.GameType == "doubles" && current.Status == "active" && !teamPreview;
+        const string logLabel = "Battle log";
+        if (toggleLog) buttons.Add(logLabel);
         var toolsWidth = buttons.Sum(label => ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().ItemSpacing.X);
-        var state = current.Status == "active" ? current.Request?.TeamPreview == true ? "Team preview" : $"Turn {current.Turn}" : current.Status.ToUpperInvariant();
+        var state = current.Status == "active" ? teamPreview ? "Team preview" : $"Turn {current.Turn}" : current.Status.ToUpperInvariant();
         var urgent = false;
         if (pvp && current.Status == "active" && DateTimeOffset.TryParse(current.ChoiceDeadline, out var deadline))
         {
@@ -102,13 +125,64 @@ public sealed partial class MainWindow
         {
             ImGui.SameLine(); if (DrawAccentSmallButton("Team sheet", PokemonOrange)) ImGui.OpenPopup("Battle team sheet");
         }
+        if (toggleLog)
+        {
+            ImGui.SameLine();
+            if (DrawAccentSmallButton(logLabel, doublesLogOpen ? CompanionAccent : CompanionMuted)) doublesLogOpen = !doublesLogOpen;
+        }
         var rules = pvp ? current.FormatName ?? (current.GameType == "doubles" ? "Doubles" : "Singles")
             : current.Rules is { } policy ? $"{policy.Label} / Bag {(policy.BagLimit is int limit ? $"{Math.Max(0, limit - current.BagActionsUsed)}/{limit}" : "unrestricted")}" : "PvE / Bag allowed";
+        if (!pvp && current.GameType == "doubles") rules = "Double Battle / " + rules;
         if (current.Raid is { } raid)
             rules = $"Phase {raid.Phase} / {Math.Max(0, raid.TurnLimit - raid.CompletedTurns)} turns left / {(raid.CompletedTurns >= raid.EnrageTurn ? "ENRAGED" : $"Enrage in {raid.EnrageTurn - raid.CompletedTurns}")}";
-        DrawClippedText($"{state} / {rules}", width, urgent || current.Status is "lost" or "error" ? PokemonRed : CompanionMuted);
+        const string trickRoomLabel = "Trick Room";
+        const string psychicTerrainLabel = "Psychic Terrain";
+        var (trickRoom, psychicTerrain) = toggleLog ? BattleFieldEffects(current.Log) : (false, false);
+        var field = (psychicTerrain, trickRoom) switch
+        {
+            (true, true) => "Psychic Terrain · Trick Room",
+            (true, false) => psychicTerrainLabel,
+            (false, true) => trickRoomLabel,
+            _ => ""
+        };
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var fieldWidth = field.Length == 0 ? 0 : Math.Min(ImGui.CalcTextSize(field).X, width * .62f);
+        DrawClippedText($"{state} / {rules}", Math.Max(1, width - (fieldWidth > 0 ? fieldWidth + gap : 0)), urgent || current.Status is "lost" or "error" ? PokemonRed : CompanionMuted);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip($"{state}\n{rules}\n{(current.Raid is { } boss ? $"{boss.HpMultiplier}x boss HP / Bonus actions: {boss.BonusActions}" : "Hover moves for their full descriptions.")}");
+        if (fieldWidth > 0)
+        {
+            ImGui.SameLine();
+            DrawClippedText(field, fieldWidth, PokemonOrange);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(trickRoom && psychicTerrain
+                    ? $"Psychic Terrain / {FieldHint(psychicTerrainLabel)}\nTrick Room / {FieldHint(trickRoomLabel)}"
+                    : $"{field} / {FieldHint(field)}");
+        }
+    }
+
+    private static (bool TrickRoom, bool PsychicTerrain) BattleFieldEffects(IReadOnlyList<string> log)
+    {
+        const string start = "|-fieldstart|move: ";
+        const string end = "|-fieldend|move: ";
+        bool? trickRoom = null;
+        bool? psychicTerrain = null;
+        for (var index = log.Count - 1; index >= 0 && (trickRoom is null || psychicTerrain is null); index--)
+        {
+            var line = log[index];
+            var started = line.StartsWith(start, StringComparison.Ordinal);
+            if (!started && !line.StartsWith(end, StringComparison.Ordinal)) continue;
+            var effect = line.AsSpan(started ? start.Length : end.Length);
+            var separator = effect.IndexOf('|');
+            if (separator >= 0) effect = effect[..separator];
+            switch (effect)
+            {
+                case "Trick Room": trickRoom ??= started; break;
+                case "Psychic Terrain": psychicTerrain ??= started; break;
+                case "Electric Terrain" or "Grassy Terrain" or "Misty Terrain" when started: psychicTerrain ??= false; break;
+            }
+        }
+        return (trickRoom == true, psychicTerrain == true);
     }
 
     private static BattleCombatantDto? ConsoleCombatant(BattleSnapshotDto current, bool ours, int slot) => ours
@@ -131,11 +205,22 @@ public sealed partial class MainWindow
     private void DrawConsoleField(BattleSnapshotDto current, float height)
     {
         if (current.Request?.TeamPreview == true) { DrawConsoleOpponentPreview(current, height); return; }
+        var doubles = current.GameType == "doubles";
+        var grouped = doubles && height >= 145 * CompanionScale;
+        if (grouped)
+        {
+            var startY = ImGui.GetCursorScreenPos().Y;
+            var half = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2;
+            DrawClippedText("YOUR POKÉMON", half, CompanionAccent);
+            ImGui.SameLine();
+            DrawClippedText("OPPONENTS", half, PokemonOrange);
+            height -= ImGui.GetCursorScreenPos().Y - startY;
+        }
         var origin = ImGui.GetCursorScreenPos();
         var size = new Vector2(ImGui.GetContentRegionAvail().X, height);
         var draw = ImGui.GetWindowDrawList();
         BeginMoveEffectField();
-        var doubles = current.GameType == "doubles";
+        var targets = doubles && moveEffectFrame?.Balls is null ? DoublesFieldTargets(current) : [];
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(3, 0) * CompanionScale);
         if (ImGui.BeginTable("ConsoleCombatants", doubles ? 4 : 2, ImGuiTableFlags.SizingStretchSame))
         {
@@ -143,9 +228,11 @@ public sealed partial class MainWindow
                 for (var slot = 0; slot < (doubles ? 2 : 1); slot++)
                 {
                     ImGui.TableNextColumn();
-                    var combatant = moveEffectFrame?.Actors is { } actors ? actors[side * 4 + slot] : ConsoleCombatant(current, side == 0, slot);
+                    var combatant = targets.Count == 0 && moveEffectFrame?.Actors is { } actors ? actors[side * 4 + slot] : ConsoleCombatant(current, side == 0, slot);
                     var hazards = slot == 0 ? side == 0 ? current.Hazards?.Player : current.Hazards?.Opponent : null;
-                    DrawConsoleCombatant(combatant, side == 0, slot, doubles, height, current.Kind == "wild", current.Status == "caught", hazards);
+                    var location = (side == 0 ? -1 : 1) * (slot + 1);
+                    DrawConsoleCombatant(combatant, side == 0, slot, doubles, height, current.Kind == "wild", current.Status == "caught" && CaptureResultVisible, hazards,
+                        grouped, current, targets.Contains(location) ? location : 0);
                 }
             ImGui.EndTable();
         }
@@ -154,20 +241,23 @@ public sealed partial class MainWindow
     }
 
     private void DrawConsoleCombatant(BattleCombatantDto? pokemon, bool ours, int slot, bool doubles, float height, bool wild, bool captured,
-        IReadOnlyList<BattleHazardDto>? hazards)
+        IReadOnlyList<BattleHazardDto>? hazards, bool grouped, BattleSnapshotDto current, int targetLocation)
     {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8, 5) * CompanionScale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 2) * CompanionScale);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ours ? new Vector4(0.11f, 0.14f, 0.19f, 1) : new Vector4(0.17f, 0.12f, 0.13f, 1));
         ImGui.BeginChild($"ConsolePokemon-{ours}-{slot}", new Vector2(0, height), true, FixedBattlePanel);
-        if (moveEffectFrame is not null) moveEffectLayer = ImGui.GetWindowDrawList();
+        if (HasFieldEffects) moveEffectLayer = ImGui.GetWindowDrawList();
         var width = ImGui.GetContentRegionAvail().X;
+        var captionCenter = ImGui.GetCursorScreenPos() + new Vector2(width * .5f, height * .42f);
         var actor = (ours ? 0 : 4) + slot;
         var role = ours ? doubles ? $"YOUR SLOT {slot + 1}" : "YOUR POKÉMON" : wild ? "WILD POKÉMON" : doubles ? $"FOE SLOT {slot + 1}" : "OPPONENT";
         var side = ours ? "Your side" : "Opponent's side";
         if (height < 110 * CompanionScale)
         {
             DrawCompactTrayCombatant(pokemon, ours, wild, captured, role, width, actor, hazards, side);
+            if (pokemon is not null) DrawBattleStatCaptions(actor, pokemon.Name, captionCenter);
+            if (targetLocation != 0) DrawDoublesTarget(current, targetLocation);
             ImGui.EndChild(); ImGui.PopStyleColor(); ImGui.PopStyleVar(2);
             return;
         }
@@ -185,16 +275,19 @@ public sealed partial class MainWindow
                 ImGui.EndTable();
             }
         }
-        else DrawClippedText(role, width, ours ? CompanionAccent : PokemonOrange);
+        else if (!grouped) DrawClippedText(role, width, ours ? CompanionAccent : PokemonOrange);
         if (pokemon is null) DrawBattleCardStatus("Waiting for Pokémon...", width, CompanionMuted, hazards, side);
         else
         {
             var line = ImGui.GetTextLineHeight();
+            var stages = pokemon.Fainted ? null : pokemon.StatStages;
+            var spacing = ImGui.GetStyle().ItemSpacing.Y;
+            var stagesHeight = stages is { Count: > 0 } ? line + spacing : 0;
             var types = SpeciesDisplayCatalog.Get(pokemon.Species)?.Types ?? [];
             if (pokemon.TeraType is { Length: > 0 } tera && tera != "Stellar") types = [tera];
             var badges = BattleLayout.Types(width, CompanionScale, types.Length);
             var nameHeight = badges.Stacked ? line + badges.Height + 2 * CompanionScale : Math.Max(line, badges.Height);
-            var art = Math.Max(1, Math.Min(width, ImGui.GetContentRegionAvail().Y - nameHeight - line - 6 * CompanionScale - 4 * ImGui.GetStyle().ItemSpacing.Y));
+            var art = Math.Max(1, Math.Min(width, ImGui.GetContentRegionAvail().Y - nameHeight - line - 6 * CompanionScale - 4 * spacing - stagesHeight));
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (width - art) / 2));
             DrawBattleMoveSprite(actor, pokemon.Species, pokemon.Name, pokemon.Shiny, new Vector2(art));
             if (ImGui.IsItemHovered())
@@ -221,7 +314,10 @@ public sealed partial class MainWindow
                 : health.MaxHp > 0 ? $"{health.Hp} / {health.MaxHp} HP" : pokemon.Condition;
             DrawBattleCardStatus(health.Status.Length > 0 ? $"{hp} / {health.Status.ToUpperInvariant()}" : hp,
                 width, pokemon.Fainted ? PokemonRed : health.Status.Length > 0 ? PokemonOrange : CompanionMuted, hazards, side);
+            if (stages is { Count: > 0 }) DrawBattleStatStages(stages, width);
+            DrawBattleStatCaptions(actor, pokemon.Name, captionCenter);
         }
+        if (targetLocation != 0) DrawDoublesTarget(current, targetLocation);
         ImGui.EndChild();
         ImGui.PopStyleColor(); ImGui.PopStyleVar(2);
     }
@@ -273,12 +369,27 @@ public sealed partial class MainWindow
         var available = request is not null && request.Wait != true;
         var ready = !busy && available;
         var forced = request?.ForceSwitch?.Any(value => value) == true;
-        if (pvp && current.GameType == "doubles")
+        if (pvp && !available)
         {
-            ImGui.BeginDisabled(!ready);
-            if (available) DrawDoublesChoices(current);
-            else DrawClippedText(busy ? "Resolving your choices..." : "Waiting for the other Trainer...", ImGui.GetContentRegionAvail().X, PokemonYellow);
-            ImGui.EndDisabled();
+            DrawClippedText("Waiting for the other Trainer...", ImGui.GetContentRegionAvail().X, PokemonYellow);
+            if (CanEditPvpChoice(current))
+            {
+                ImGui.BeginDisabled(busy);
+                if (DrawAccentButton("Change action", new Vector2(0, 30 * CompanionScale), CompanionAccent))
+                    Run(() => ChoosePvpBattle("undo"), "Reopening your action...");
+                ImGui.EndDisabled();
+            }
+            return;
+        }
+        if (current.GameType == "doubles")
+        {
+            if (available)
+            {
+                ImGui.BeginDisabled(!ready);
+                DrawDoublesChoices(current, pvp);
+                ImGui.EndDisabled();
+            }
+            else DrawClippedText(busy ? "Resolving your choice..." : "Waiting for the battle server...", ImGui.GetContentRegionAvail().X, PokemonYellow);
             return;
         }
         ImGui.BeginDisabled(!ready);
@@ -293,7 +404,7 @@ public sealed partial class MainWindow
         }
         var party = request?.Side?.Pokemon ?? [];
         if (!available)
-            DrawClippedText(busy ? "Resolving your choice..." : pvp ? "Waiting for the other Trainer..." : "Waiting for the battle server...", ImGui.GetContentRegionAvail().X, PokemonYellow);
+            DrawClippedText(busy ? "Resolving your choice..." : "Waiting for the battle server...", ImGui.GetContentRegionAvail().X, PokemonYellow);
         else if (battleMenu == BattleMenu.Switch) DrawConsoleSwitches(current, pvp, party, forced);
         else if (battleMenu == BattleMenu.Bag) DrawConsoleMedicine(current, party);
         else if (battleMenu == BattleMenu.Catch) DrawConsoleCatch(current);

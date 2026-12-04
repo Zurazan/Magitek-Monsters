@@ -11,7 +11,9 @@ public readonly record struct MartGrid(bool SideBySide, float BrowseWidth, float
 
 public static class MartCatalog
 {
-    public static string Usage(ShopItemDto item) => BagInventory.Action(item) switch
+    public static string Usage(ShopItemDto item) => TrainerCard.IsCosmetic(item.Category)
+        ? "Permanent unlock. Equip and mix your cosmetics in Trainer Card."
+        : BagInventory.Action(item) switch
     {
         BagAction.Passive => "Active while owned. No need to equip or use it.",
         BagAction.HeldItem => "Equip from your Pokémon's Held item menu. Online format restrictions apply.",
@@ -28,7 +30,7 @@ public static class MartCatalog
     {
         var words = SearchWords(search);
         return items.Where(item => !item.BpOnly && (tokens ? item.Currency == "rank-tokens" : item.Currency is "yen" or "")
-            && (tokens || category.Length == 0 || BagInventory.Pocket(item) == category)
+            && (category.Length == 0 || (tokens ? item.Category : BagInventory.Pocket(item)) == category)
             && Matches(words, item.Name, item.Description, item.Move)).ToList();
     }
 

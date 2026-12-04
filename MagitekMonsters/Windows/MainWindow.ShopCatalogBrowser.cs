@@ -10,7 +10,7 @@ namespace MagitekMonsters.Windows;
 public sealed partial class MainWindow
 {
     private readonly record struct CatalogTile(string Name, string Description, string? ItemId, string? Species,
-        string Price, string Status, Vector4 StatusColor);
+        string Price, string Status, Vector4 StatusColor, bool WideArtwork = false);
 
     private sealed class ShopCatalogBrowser<T>(Func<T, string> key, Action<CatalogTile, Vector2> drawArtwork) where T : class
     {
@@ -166,12 +166,16 @@ public sealed partial class MainWindow
             var pad = 10 * scale;
             var contentWidth = Math.Max(1, width - pad * 2);
             draw.PushClipRect(min, max, true);
-            ImGui.SetCursorScreenPos(min + new Vector2(pad, 5 * scale));
-            drawArtwork(tile, new Vector2(38 * scale));
             var statusWidth = ImGui.CalcTextSize(tile.Status).X;
             var inline = ImGui.CalcTextSize(tile.Price).X + statusWidth + 8 * scale <= contentWidth;
             var line = ImGui.GetTextLineHeight();
-            ImGui.SetCursorScreenPos(new Vector2(min.X + pad, max.Y - pad - line * (inline ? 2 : 3)));
+            var titleY = max.Y - pad - line * (inline ? 2 : 3);
+            var artworkOrigin = min + new Vector2(pad, 5 * scale);
+            ImGui.SetCursorScreenPos(artworkOrigin);
+            var artSize = tile.WideArtwork ? new Vector2(contentWidth, Math.Clamp(titleY - artworkOrigin.Y - 4 * scale, 1, 48 * scale))
+                : new Vector2(38 * scale);
+            drawArtwork(tile, artSize);
+            ImGui.SetCursorScreenPos(new Vector2(min.X + pad, titleY));
             DrawClippedText(tile.Name, contentWidth, new Vector4(0.91f, 0.92f, 0.95f, 1));
             ImGui.SetCursorScreenPos(new Vector2(min.X + pad, max.Y - pad - line * (inline ? 1 : 2)));
             DrawClippedText(tile.Price, inline ? contentWidth - statusWidth - 8 * scale : contentWidth, PokemonYellow);
@@ -208,8 +212,9 @@ public sealed partial class MainWindow
                 }
                 var tile = describe(selected);
                 var art = Math.Min(72 * scale, Math.Max(40 * scale, infoHeight * 0.28f));
-                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (ImGui.GetContentRegionAvail().X - art) / 2));
-                drawArtwork(tile, new Vector2(art));
+                var artWidth = ImGui.GetContentRegionAvail().X;
+                if (!tile.WideArtwork) ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (artWidth - art) / 2));
+                drawArtwork(tile, tile.WideArtwork ? new Vector2(artWidth, Math.Min(58 * scale, art)) : new Vector2(art));
                 DrawGoalText(tile.Name, CompanionAccent);
                 details(selected);
                 ImGui.EndChild();
@@ -225,6 +230,7 @@ public sealed partial class MainWindow
 
     private void DrawCatalogArtwork(CatalogTile tile, Vector2 size)
     {
+        if (DrawCosmeticSwatch(tile.ItemId, size)) return;
         if (tile.Species is { Length: > 0 } species)
         {
             DrawPokemonIconAt(species, false, ImGui.GetCursorScreenPos(), size);

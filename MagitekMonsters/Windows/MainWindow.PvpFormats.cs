@@ -35,7 +35,7 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8, 7) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 4) * scale);
         ImGui.BeginChild("OnlinePreviewHeader", new Vector2(0, 48 * scale), false, FixedBattlePanel);
-        DrawBattleConsoleHeader(current, true); DrawBattleConsolePopups(current);
+        DrawBattleConsoleHeader(current, true, teamPreview: true); DrawBattleConsolePopups(current);
         ImGui.EndChild();
         if (previewBattleId != current.Id) { previewRoster = []; previewChosenCount = 0; }
         if (current.Request?.Side?.Pokemon is { } requestedRoster)
@@ -57,11 +57,15 @@ public sealed partial class MainWindow
         DrawPvpPreview(current);
         ImGui.EndDisabled(); ImGui.EndChild();
         var lead = previewOrder.Count > 0 ? CleanIdent(roster[previewOrder[0] - 1].Ident) : "Choose a lead";
-        DrawClippedText($"{previewOrder.Count}/{count} ready / Lead: {lead}", ImGui.GetContentRegionAvail().X, PokemonYellow);
+        DrawClippedText(count == 0 && waiting ? "Team order submitted" : $"{previewOrder.Count}/{count} ready / Lead: {lead}", ImGui.GetContentRegionAvail().X, PokemonYellow);
         var button = Math.Max(1, ImGui.GetContentRegionAvail().X - 130 * scale);
-        ImGui.BeginDisabled(busy || previewOrder.Count != count || count == 0 || waiting);
-        if (DrawAccentButton("Confirm team and order", new Vector2(button, 34 * scale), PokemonGreen))
-        { var choice = "team " + string.Concat(previewOrder); Run(() => ChoosePvpBattle(choice), "Confirming battle team..."); }
+        var edit = waiting && CanEditPvpChoice(current);
+        ImGui.BeginDisabled(busy || (!edit && (waiting || previewOrder.Count != count || count == 0)));
+        if (DrawAccentButton(edit ? "Change team order" : "Confirm team and order", new Vector2(button, 34 * scale), edit ? CompanionAccent : PokemonGreen))
+        {
+            var choice = edit ? "undo" : "team " + string.Concat(previewOrder);
+            Run(() => ChoosePvpBattle(choice), edit ? "Reopening team selection..." : "Confirming battle team...");
+        }
         ImGui.EndDisabled(); ImGui.SameLine();
         ImGui.BeginDisabled(busy);
         if (DrawAccentButton("Forfeit", new Vector2(-1, 34 * scale), PokemonRed)) ImGui.OpenPopup("Confirm online forfeit");
@@ -75,6 +79,10 @@ public sealed partial class MainWindow
         }
         ImGui.PopStyleVar(2);
     }
+
+    private static bool CanEditPvpChoice(BattleSnapshotDto current) =>
+        current is { Status: "active", CanUndoChoice: true, Request: null, Revision: > 0 }
+        && DateTimeOffset.TryParse(current.ChoiceDeadline, out var deadline) && deadline > DateTimeOffset.UtcNow;
 
     private void DrawOnlineOpponentRoster(BattleSnapshotDto current)
     {
