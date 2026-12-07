@@ -8,7 +8,7 @@ namespace MagitekMonsters.Services;
 
 public sealed record StorageFilter(string Search, int Box, string? Type, int Generation, bool Favorites, bool Shiny, bool Duplicates);
 
-internal enum StorageSort { Species, Type, LevelHigh, LevelLow, Generation, Newest, IvTotal, PerfectIvs }
+internal enum StorageSort { Species, Type, LevelHigh, LevelLow, Generation, Newest, IvTotal, PerfectIvs, NationalDex }
 
 public static class StorageBrowser
 {
@@ -50,6 +50,8 @@ public static class StorageBrowser
         var sorted = order switch
         {
             StorageSort.Species => pokemon.OrderBy(entry => entry.DisplaySpecies, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Nickname, StringComparer.OrdinalIgnoreCase),
+            StorageSort.NationalDex => pokemon.OrderBy(entry => SpeciesDisplayCatalog.Get(entry.Species)?.DexNumber ?? int.MaxValue)
+                .ThenBy(entry => entry.DisplaySpecies, StringComparer.OrdinalIgnoreCase),
             StorageSort.LevelHigh => pokemon.OrderByDescending(entry => entry.Level).ThenBy(entry => entry.DisplaySpecies, StringComparer.OrdinalIgnoreCase),
             StorageSort.Newest => pokemon.OrderByDescending(entry => entry.CreatedAt, StringComparer.Ordinal),
             StorageSort.IvTotal => pokemon.OrderByDescending(IvTotal),

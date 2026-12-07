@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 {
     private static readonly (string Label, StorageSort Order)[] StorageSortOptions =
     [
-        ("Species A to Z", StorageSort.Species), ("Type", StorageSort.Type),
+        ("National Dex number", StorageSort.NationalDex), ("Species A to Z", StorageSort.Species), ("Type", StorageSort.Type),
         ("Level: highest first", StorageSort.LevelHigh), ("Level: lowest first", StorageSort.LevelLow),
         ("Generation", StorageSort.Generation), ("Newest first", StorageSort.Newest),
         ("IV total: highest first", StorageSort.IvTotal), ("Perfect IVs: most first", StorageSort.PerfectIvs)
@@ -33,7 +33,9 @@ public sealed partial class MainWindow
         if (StorageView.CancelInvalidSwap()) SetStatus("The Pokémon you picked moved or became locked. Start the swap again.", true);
         DrawStorageToolbar();
         DrawStorageTools(StorageView.Matches);
-        StorageView.DrawBody(DrawStorageInspectorHeader, DrawStorageInspectorActions);
+        if (StorageView.Box == 0 || StorageView.ChoosingSwap || trainer.Collection.BoxSkins is null) previewBoxSkinId = null;
+        StorageView.DrawBody(DrawStorageInspectorHeader, DrawStorageInspectorActions, previewBoxSkinId,
+            previewBoxSkinId is null ? null : DrawBoxSkinControls);
         DrawReleaseConfirmation();
         DrawStorageReleasePopup();
         DrawStorageComparison();
@@ -62,8 +64,10 @@ public sealed partial class MainWindow
         ImGui.EndDisabled();
         if (StorageView.Box > 0)
         {
-            StorageSameLine(right, ImGui.CalcTextSize("Rename box").X + 16 * scale);
-            if (DrawStorageToolbarButton("Rename box", CompanionMuted))
+            var canSetSkin = trainer!.Collection.BoxSkins is not null;
+            var boxSettings = canSetSkin ? "Box settings" : "Rename box";
+            StorageSameLine(right, ImGui.CalcTextSize(boxSettings).X + 16 * scale);
+            if (DrawStorageToolbarButton(boxSettings, CompanionMuted))
             {
                 boxName = trainer!.Collection.BoxNames.GetValueOrDefault(StorageView.Box.ToString(), string.Empty);
                 ImGui.OpenPopup("StorageBoxName");
@@ -78,7 +82,14 @@ public sealed partial class MainWindow
                     Run(() => UpdateCollection(plugin.Api.RenameBox(number, name), "Box renamed."), "Renaming box...");
                     ImGui.CloseCurrentPopup();
                 }
-                ImGui.EndDisabled(); ImGui.EndPopup();
+                ImGui.EndDisabled();
+                if (canSetSkin && DrawAccentSmallButton("Appearance…", CompanionAccent))
+                {
+                    var box = StorageView.Box;
+                    PreviewBoxSkin(trainer.Collection.BoxSkins!.GetValueOrDefault(box, ""));
+                    ImGui.CloseCurrentPopup();
+                }
+                ImGui.EndPopup();
             }
         }
         ImGui.PopStyleVar();
@@ -91,23 +102,50 @@ public sealed partial class MainWindow
     {
         const string label = "Sort...";
         var box = StorageView.Box;
+        var lockedBoxes = trainer?.Collection.SortLockedBoxes;
+        var canSetLock = box > 0 && lockedBoxes is not null;
         StorageSameLine(right, ImGui.CalcTextSize(label).X + 16 * CompanionScale);
-        ImGui.BeginDisabled(trainer?.Storage.Count is not > 0 || CollectionLocked || pendingStorageBatch is not null || StorageView.ChoosingSwap);
+        ImGui.BeginDisabled((!canSetLock && trainer?.Storage.Count is not > 0) || CollectionLocked
+            || pendingStorageBatch is not null || StorageView.ChoosingSwap);
         if (DrawStorageToolbarButton(label, CompanionAccent)) ImGui.OpenPopup("SortStorageBox");
         ImGui.EndDisabled();
         if (!ImGui.BeginPopup("SortStorageBox")) return;
-        if (box == 0) DrawStorageSortOptions(0);
+        var canSortAll = storageInventory?.Boxes.Keys.Any(number => lockedBoxes?.Contains(number) != true) == true;
+        if (box == 0)
+        {
+            ImGui.BeginDisabled(!canSortAll);
+            DrawStorageSortOptions(0);
+            ImGui.EndDisabled();
+            if (lockedBoxes is not null)
+            {
+                ImGui.Separator();
+                ImGui.TextDisabled("Open a box to lock it from sorting.");
+            }
+        }
         else
         {
-            if (ImGui.BeginMenu("All boxes")) { DrawStorageSortOptions(0); ImGui.EndMenu(); }
-            if (ImGui.BeginMenu("This box", storageInventory?.Count(box) is > 0)) { DrawStorageSortOptions(box); ImGui.EndMenu(); }
+            var locked = lockedBoxes?.Contains(box) == true;
+            if (ImGui.BeginMenu("All boxes", canSortAll)) { DrawStorageSortOptions(0); ImGui.EndMenu(); }
+            if (ImGui.BeginMenu(locked ? "This box (sort locked)" : "This box", !locked && storageInventory?.Count(box) is > 0))
+            {
+                DrawStorageSortOptions(box);
+                ImGui.EndMenu();
+            }
+            if (canSetLock)
+            {
+                ImGui.Separator();
+                if (ImGui.Selectable(locked ? "Unlock this box for sorting" : "Lock this box from sorting"))
+                    SetStorageBoxSortLock(box, !locked);
+            }
         }
         ImGui.EndPopup();
     }
 
     private void DrawStorageSortOptions(int box)
     {
-        ImGui.TextDisabled(box == 0 ? "Fills from Box 1. Locked Pokémon stay in place." : "Saves this box's slot order.");
+        ImGui.TextDisabled(box > 0 ? "Saves this box's slot order." : trainer?.Collection.SortLockedBoxes is null
+            ? "Fills from Box 1." : "Fills from Box 1, skipping sort-locked boxes.");
+        ImGui.TextDisabled("Pokémon reserved for trades or fusions stay in place.");
         foreach (var (option, order) in StorageSortOptions)
             if (ImGui.Selectable(option)) SortStorageBox(box, order);
     }

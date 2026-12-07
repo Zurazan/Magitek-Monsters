@@ -230,7 +230,7 @@ public sealed partial class MainWindow
 
     private void DrawCatalogArtwork(CatalogTile tile, Vector2 size)
     {
-        if (DrawCosmeticSwatch(tile.ItemId, size)) return;
+        if (DrawBoxSkinSwatch(tile.ItemId, size) || DrawCosmeticSwatch(tile.ItemId, size)) return;
         if (tile.Species is { Length: > 0 } species)
         {
             DrawPokemonIconAt(species, false, ImGui.GetCursorScreenPos(), size);

@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace MagitekMonsters.Services;
 
-public sealed record SpeciesDisplay(string Name, string BaseSpecies, string Form, string[] Types);
+public sealed record SpeciesDisplay(string Name, string BaseSpecies, string Form, string[] Types, int DexNumber);
 public sealed record MegaEvolutionDisplay(string Species, string BaseSpecies, string[] Sources, string ItemId,
     string ItemName, string Move, string Ability, string Requirement);
 

@@ -11,7 +11,7 @@ public sealed partial class MainWindow
     private static readonly (string Label, string Id)[] MartCategories = BagInventory.Pockets[..^1];
     private static readonly (string Label, string Id)[] TokenCategories =
         [("All", ""), ("Poké Balls", "ball"), ("Backgrounds", TrainerCard.BackgroundCategory), ("Foils", TrainerCard.FoilCategory),
-            ("Send-out effects", TrainerCard.SendOutCategory)];
+            ("Send-out effects", TrainerCard.SendOutCategory), ("Box skins", BoxSkins.Category)];
     private ShopCatalogBrowser<ShopItemDto>? moneyCatalog, tokenCatalog;
     private ShopCatalogBrowser<ShopItemDto> MoneyCatalog => moneyCatalog ??= new(item => item.Id, DrawCatalogArtwork);
     private ShopCatalogBrowser<ShopItemDto> TokenCatalog => tokenCatalog ??= new(item => item.Id, DrawCatalogArtwork);
@@ -36,6 +36,7 @@ public sealed partial class MainWindow
         requestedCosmeticPreview = previewCosmeticId = null;
         previewBackgroundId = previewFoilId = "";
         requestedSendOutPreview = activeSendOutPreview = null;
+        previewBoxSkinId = null;
     }
 
     private void DrawCompactShop()
@@ -76,7 +77,7 @@ public sealed partial class MainWindow
         ImGui.EndDisabled();
         ImGui.Spacing();
         if (!rankTokensOnly) browser.DrawCategories(MartCategories);
-        else if (shop.Any(item => TrainerCard.IsCosmetic(item.Category))) browser.DrawCategories(TokenCategories);
+        else if (shop.Any(item => BoxSkins.IsCosmeticUnlock(item.Category))) browser.DrawCategories(TokenCategories);
         browser.DrawSearch(rankTokensOnly ? "Search Rank Token rewards..." : "Search items, descriptions or moves...");
         var items = GetMartItems(rankTokensOnly, browser.Category, browser.Search);
         browser.Draw(items, "items", Tile, Details, Buy, CatalogFooterHeight(quantities: true));
@@ -88,14 +89,21 @@ public sealed partial class MainWindow
         }
 
         CatalogTile Tile(ShopItemDto item) => new(item.Name, item.Description, item.Id, null, CatalogPrice(currency, item.Price),
-            TrainerCard.IsCosmetic(item.Category) ? InventoryCount(item.Id) > 0 ? "Unlocked" : "Permanent unlock" : $"Bag {InventoryCount(item.Id):N0}",
-            CompanionMuted, WideArtwork: TrainerCard.IsCosmetic(item.Category));
+            BoxSkins.IsCosmeticUnlock(item.Category) ? InventoryCount(item.Id) > 0 ? "Unlocked" : "Permanent unlock" : $"Bag {InventoryCount(item.Id):N0}",
+            CompanionMuted, WideArtwork: BoxSkins.IsCosmeticUnlock(item.Category));
 
         void Details(ShopItemDto item)
         {
-            if (!TrainerCard.IsCosmetic(item.Category))
+            if (!BoxSkins.IsCosmeticUnlock(item.Category))
             {
                 DrawItemCatalogDetails(item, item.Description, item.BpPrice is int bp ? $"Also available for {bp:N0} BP in Battle Frontier." : null);
+                return;
+            }
+            if (item.Category == BoxSkins.Category)
+            {
+                DrawGoalText(item.Description, CompanionMuted);
+                if (InventoryCount(item.Id) == 0 && DrawAccentSmallButton("Preview in PC Storage", CompanionAccent))
+                    PreviewBoxSkin(item.Id, fromExchange: true);
                 return;
             }
             if (item.Category == TrainerCard.SendOutCategory)
@@ -115,12 +123,16 @@ public sealed partial class MainWindow
             var owned = InventoryCount(item.Id);
             var disabled = busy || pendingShopPurchase is not null;
             int quantity;
-            if (TrainerCard.IsCosmetic(item.Category))
+            if (BoxSkins.IsCosmeticUnlock(item.Category))
             {
                 if (owned > 0)
                 {
                     ImGui.TextColored(PokemonGreen, "Unlocked");
-                    if (DrawAccentSmallButton("Open card appearance", CompanionAccent)) OpenCardAppearance();
+                    if (item.Category == BoxSkins.Category)
+                    {
+                        if (DrawAccentSmallButton("Open in PC Storage", CompanionAccent)) PreviewBoxSkin(item.Id, fromExchange: true);
+                    }
+                    else if (DrawAccentSmallButton("Open card appearance", CompanionAccent)) OpenCardAppearance();
                     return;
                 }
                 var quote = MartCatalog.Quote(item, owned, 1, balance);

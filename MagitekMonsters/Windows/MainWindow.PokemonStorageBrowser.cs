@@ -290,7 +290,8 @@ public sealed partial class MainWindow
             return ImGui.Combo("##StorageGen", ref generation, Generations, Generations.Length) || changed;
         }
 
-        public void DrawBody(Action<PokemonDto>? beforeDetails = null, Action<PokemonDto>? afterDetails = null)
+        public void DrawBody(Action<PokemonDto>? beforeDetails = null, Action<PokemonDto>? afterDetails = null,
+            string? previewSkinId = null, Action? drawAppearance = null)
         {
             var overview = Box == 0;
             var scale = CompanionScale;
@@ -313,6 +314,7 @@ public sealed partial class MainWindow
                 scrollToTop = false;
             }
             var layout = StorageLayout.Measure(ImGui.GetContentRegionAvail().X, scale);
+            if (!layout.SideBySide) drawAppearance?.Invoke();
             if (!layout.PartyRail) DrawStoragePartyTray();
             var cellHeight = Compact ? Math.Min(layout.CellHeight, 62 * scale) : layout.CellHeight;
             var height = overview ? Math.Max(150 * scale, ImGui.GetContentRegionAvail().Y - 6 * scale)
@@ -326,15 +328,18 @@ public sealed partial class MainWindow
             if (overview) DrawStorageThumbnails(layout.BoxWidth, height);
             else
             {
-                DrawStorageBoxGrid(filtered, layout.BoxWidth, height, cellHeight);
+                DrawStorageBoxGrid(filtered, layout.BoxWidth, height, cellHeight, previewSkinId);
                 DrawStorageBoxShortcuts(layout.BoxWidth, filtered.Count == 0);
             }
             ImGui.EndGroup();
             if (layout.SideBySide) ImGui.SameLine(0, 10 * scale); else ImGui.Spacing();
             var selected = Selected;
             var minimumPreviewHeight = Compact ? 330 * scale : 480 * scale;
-            var previewHeight = Compact && selected is null ? height : Math.Max(height, minimumPreviewHeight);
-            DrawPreview(selected, layout.DetailWidth, previewHeight, beforeDetails, afterDetails);
+            var appearanceInspector = layout.SideBySide ? drawAppearance : null;
+            var previewHeight = appearanceInspector is not null
+                ? 24 * scale + ImGui.GetTextLineHeight() + 3 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y)
+                : Compact && selected is null ? height : Math.Max(height, minimumPreviewHeight);
+            DrawPreview(selected, layout.DetailWidth, previewHeight, beforeDetails, afterDetails, appearanceInspector);
         }
 
         private int[] OverviewBoxes()
@@ -352,13 +357,15 @@ public sealed partial class MainWindow
             return overviewBoxes;
         }
 
-        private void DrawPreview(PokemonDto? pokemon, float width, float height, Action<PokemonDto>? beforeDetails, Action<PokemonDto>? afterDetails)
+        private void DrawPreview(PokemonDto? pokemon, float width, float height, Action<PokemonDto>? beforeDetails,
+            Action<PokemonDto>? afterDetails, Action? drawAppearance)
         {
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2((Compact ? 10 : 12) * CompanionScale));
             ImGui.PushStyleColor(ImGuiCol.ChildBg, CompanionSurface);
             if (ImGui.BeginChild(Compact ? "StoragePickerPreview" : "StorageInspector", new Vector2(width, height), true))
             {
                 if (ChoosingSwap) DrawSwapPreview();
+                else if (drawAppearance is not null) drawAppearance();
                 else if (pokemon is not null)
                 {
                     ImGui.PushID(pokemon.Id);

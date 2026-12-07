@@ -11,7 +11,9 @@ public readonly record struct MartGrid(bool SideBySide, float BrowseWidth, float
 
 public static class MartCatalog
 {
-    public static string Usage(ShopItemDto item) => TrainerCard.IsCosmetic(item.Category)
+    public static string Usage(ShopItemDto item) => item.Category == BoxSkins.Category
+        ? "Permanent unlock. Apply from Box settings in PC Storage."
+        : TrainerCard.IsCosmetic(item.Category)
         ? "Permanent unlock. Equip and mix your cosmetics in Trainer Card."
         : BagInventory.Action(item) switch
     {

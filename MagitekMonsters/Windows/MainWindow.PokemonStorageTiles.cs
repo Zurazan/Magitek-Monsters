@@ -17,21 +17,32 @@ public sealed partial class MainWindow
         private static readonly Vector4 StorageGrass = new(0.15f, 0.24f, 0.20f, 1);
         private static readonly Vector4 StorageSlot = new(0.20f, 0.31f, 0.26f, 1);
 
-        private void DrawStorageBoxGrid(List<PokemonDto> filtered, float width, float height, float cellHeight)
+        private void DrawStorageBoxGrid(List<PokemonDto> filtered, float width, float height, float cellHeight, string? previewSkinId)
         {
             var scale = CompanionScale;
             var box = Box;
+            var skin = previewSkinId is null ? EquippedBoxSkin(inventory.Owner, box) : BoxSkinArt.All.GetValueOrDefault(previewSkinId);
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10 * scale));
-            ImGui.PushStyleColor(ImGuiCol.ChildBg, StorageGrass);
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, skin?.Ground ?? StorageGrass);
             if (ImGui.BeginChild("StorageBoxGrid", new Vector2(width, height), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
             {
+                var sortLocked = !Compact && inventory.Owner.Collection.SortLockedBoxes?.Contains(box) == true;
                 var status = ChoosingSwap ? !DragEnabled ? "Swap paused" : swap is { PartyOnly: true } ? "Pick a party slot"
                     : filtered.Exists(CanSwapWith) ? "Pick a target" : "No box targets"
-                    : $"{inventory.Count(box)}/30";
+                    : $"{(sortLocked ? "Sort locked / " : "")}{inventory.Count(box)}/30";
                 var statusWidth = ImGui.CalcTextSize(status).X;
-                DrawClippedText(inventory.Label(box), Math.Max(1, ImGui.GetContentRegionAvail().X - statusWidth - 8 * scale), CompanionAccent);
+                if (skin is not null)
+                {
+                    var min = ImGui.GetWindowPos() + Vector2.One;
+                    var draw = ImGui.GetWindowDrawList();
+                    skin.Draw(draw, min, min + ImGui.GetWindowSize() - new Vector2(2), 4 * scale);
+                    DrawBoxSkinHeader(draw, skin, ImGui.GetCursorScreenPos() - new Vector2(4 * scale, 3 * scale),
+                        ImGui.GetContentRegionAvail().X + 8 * scale, ImGui.GetTextLineHeight() + 6 * scale);
+                }
+                DrawClippedText(inventory.Label(box), Math.Max(1, ImGui.GetContentRegionAvail().X - statusWidth - 8 * scale),
+                    skin is null ? CompanionAccent : Vector4.One);
                 ImGui.SameLine(0, 8 * scale);
-                ImGui.TextColored(ChoosingSwap ? PokemonYellow : CompanionMuted, status);
+                ImGui.TextColored(ChoosingSwap || sortLocked ? PokemonYellow : skin is null ? CompanionMuted : Vector4.One, status);
                 ImGui.Spacing();
                 var slots = inventory.Slots(filtered);
                 ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(2.5f * scale));
@@ -41,7 +52,7 @@ public sealed partial class MainWindow
                     {
                         ImGui.TableNextColumn(); ImGui.PushID(index);
                         var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), cellHeight);
-                        DrawStorageSlot(slots[index], size, index + 1);
+                        DrawStorageSlot(slots[index], size, index + 1, skin);
                         ImGui.PopID();
                     }
                     ImGui.EndTable();
@@ -51,7 +62,7 @@ public sealed partial class MainWindow
             ImGui.EndChild(); ImGui.PopStyleColor(); ImGui.PopStyleVar();
         }
 
-        private void DrawStorageSlot(PokemonDto? pokemon, Vector2 size, int? slot)
+        private void DrawStorageSlot(PokemonDto? pokemon, Vector2 size, int? slot, BoxSkinArt? skin)
         {
             var scale = CompanionScale;
             var min = ImGui.GetCursorScreenPos();
@@ -65,24 +76,26 @@ public sealed partial class MainWindow
             var swapOrigin = swap is { } source && pokemon?.Id == source.Id;
             var canClick = !ChoosingSwap || swapTarget;
             var draw = ImGui.GetWindowDrawList();
-            draw.AddRectFilled(min, min + size, ImGui.GetColorU32(selected ? new Vector4(0.23f, 0.29f, 0.38f, 1) : StorageSlot), 4 * scale);
+            var selection = skin?.Selection ?? CompanionAccent;
+            var fill = selected ? skin?.SelectedSlot ?? new Vector4(0.23f, 0.29f, 0.38f, 1) : skin?.SlotColor(pokemon is not null) ?? StorageSlot;
+            draw.AddRectFilled(min, min + size, ImGui.GetColorU32(fill), 4 * scale);
             if (swapOrigin || marked)
                 draw.AddRect(min, min + size, ImGui.GetColorU32(PokemonYellow), 4 * scale);
             else if (selected || hovered && canClick || swapTarget)
-                draw.AddRect(min, min + size, ImGui.GetColorU32(swapTarget && !hovered ? CompanionAccent with { W = 0.55f } : CompanionAccent), 4 * scale);
+                draw.AddRect(min, min + size, ImGui.GetColorU32(swapTarget && !hovered ? selection with { W = 0.55f } : selection), 4 * scale);
             if (pokemon is not null)
             {
                 var image = Math.Min(Math.Min(size.X, size.Y) - 4 * scale, 68 * scale);
                 image = Math.Max(1, image);
                 DrawIcon(pokemon.Appearance, pokemon.Shiny, min + (size - new Vector2(image)) / 2, new Vector2(image));
-                var genderWidth = DrawStorageGenderMark(pokemon, min, size, scale);
+                var genderWidth = DrawStorageGenderMark(pokemon, min, size, scale, skin);
                 var marks = (pokemon.Shiny ? "★" : "") + (pokemon.Favorite ? "F" : "") + (pokemon.FusionHostId.Length > 0 ? "L" : "") + (pokemon.TradeLockId is not null ? " T" : "");
                 if (marks.Length > 0)
                 {
                     var left = Math.Min(size.X, genderWidth + 2 * scale);
                     draw.PushClipRect(min + new Vector2(left, 0), min + size, true);
                     var position = min + new Vector2(size.X - ImGui.CalcTextSize(marks).X - 3 * scale, 2 * scale);
-                    draw.AddText(position, ImGui.GetColorU32(PokemonYellow), marks);
+                    draw.AddText(position, ImGui.GetColorU32(skin?.Mark ?? PokemonYellow), marks);
                     draw.PopClipRect();
                 }
                 if (marked) draw.AddText(min + new Vector2(3 * scale, Math.Max(0, size.Y - ImGui.GetTextLineHeight())), ImGui.GetColorU32(PokemonYellow), "✓");
@@ -149,10 +162,11 @@ public sealed partial class MainWindow
             ImGui.EndTooltip();
         }
 
-        private static float DrawStorageGenderMark(PokemonDto pokemon, Vector2 origin, Vector2 size, float scale)
+        private static float DrawStorageGenderMark(PokemonDto pokemon, Vector2 origin, Vector2 size, float scale, BoxSkinArt? skin = null)
         {
             if (PokemonGenderMark(pokemon.Gender) is not { } mark) return 0;
             var edge = Math.Min(16 * scale, Math.Min(size.X, size.Y) * .4f);
+            if (skin is not null) mark = mark with { Color = pokemon.Gender == "F" ? skin.Female : skin.Male };
             DrawPokemonGenderMark(mark, origin + new Vector2(2 * scale), edge);
             return edge + 2 * scale;
         }
@@ -226,22 +240,27 @@ public sealed partial class MainWindow
             var clicked = ImGui.InvisibleButton("OpenStorageBox", size);
             var hovered = ImGui.IsItemHovered();
             var draw = ImGui.GetWindowDrawList();
-            draw.AddRectFilled(min, min + size, ImGui.GetColorU32(hovered ? new Vector4(0.20f, 0.25f, 0.33f, 1) : CompanionSurface), 4 * scale);
-            if (hovered) draw.AddRect(min, min + size, ImGui.GetColorU32(CompanionAccent), 4 * scale);
+            var skin = EquippedBoxSkin(inventory.Owner, number);
+            if (skin is null)
+                draw.AddRectFilled(min, min + size, ImGui.GetColorU32(hovered ? new Vector4(0.20f, 0.25f, 0.33f, 1) : CompanionSurface), 4 * scale);
+            else skin.Draw(draw, min, min + size, 4 * scale);
+            if (hovered) draw.AddRect(min, min + size, ImGui.GetColorU32(skin?.Selection ?? CompanionAccent), 4 * scale);
             var matching = pokemon?.Count ?? 0;
-            var count = $"{matching}/30";
+            var sortLocked = !Compact && inventory.Owner.Collection.SortLockedBoxes?.Contains(number) == true;
+            var count = $"{(sortLocked ? "Sort locked / " : "")}{matching}/30";
             var hasAlerts = false;
             if (pokemon is not null)
                 foreach (var entry in pokemon)
                     if (GetAlerts(entry.Id) != default) { hasAlerts = true; break; }
             var countX = size.X - ImGui.CalcTextSize(count).X - 7 * scale;
             var alertX = hasAlerts ? countX - ImGui.CalcTextSize("!").X * StorageAlertFontScale - 6 * scale : countX;
+            DrawBoxSkinHeader(draw, skin, min + new Vector2(3 * scale), size.X - 6 * scale, ImGui.GetTextLineHeight() + 8 * scale);
             draw.PushClipRect(min + new Vector2(7 * scale), min + new Vector2(Math.Max(8 * scale, alertX - 9 * scale), ImGui.GetTextLineHeight() + 8 * scale), true);
-            draw.AddText(min + new Vector2(7 * scale), ImGui.GetColorU32(CompanionAccent), inventory.Label(number));
+            draw.AddText(min + new Vector2(7 * scale), ImGui.GetColorU32(skin is null ? CompanionAccent : Vector4.One), inventory.Label(number));
             draw.PopClipRect();
             if (hasAlerts)
                 draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * StorageAlertFontScale, min + new Vector2(alertX, 5 * scale), ImGui.GetColorU32(PokemonYellow), "!");
-            draw.AddText(min + new Vector2(countX, 7 * scale), ImGui.GetColorU32(CompanionMuted), count);
+            draw.AddText(min + new Vector2(countX, 7 * scale), ImGui.GetColorU32(sortLocked ? PokemonYellow : skin is null ? CompanionMuted : Vector4.One), count);
             var slots = inventory.Slots(pokemon);
             var gap = 2 * scale;
             var origin = min + new Vector2(7 * scale, ImGui.GetTextLineHeight() + 14 * scale);
@@ -249,7 +268,7 @@ public sealed partial class MainWindow
             for (var index = 0; index < slots.Length; index++)
             {
                 var start = origin + new Vector2(index % 6 * (cell.X + gap), index / 6 * (cell.Y + gap));
-                draw.AddRectFilled(start, start + cell, ImGui.GetColorU32(StorageSlot), 2 * scale);
+                draw.AddRectFilled(start, start + cell, ImGui.GetColorU32(skin?.SlotColor(slots[index] is not null) ?? StorageSlot), 2 * scale);
                 if (slots[index] is not { } entry) continue;
                 var image = Math.Max(1, Math.Min(cell.X, cell.Y));
                 DrawIcon(entry.Appearance, entry.Shiny, start + (cell - new Vector2(image)) / 2, new Vector2(image));

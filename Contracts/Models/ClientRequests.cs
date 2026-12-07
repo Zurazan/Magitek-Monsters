@@ -61,6 +61,8 @@ public sealed record PokemonCollectionRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Favorite = null) : IClientRequest;
 public sealed record SavedTeamRequest(string Id, string Name, IReadOnlyList<string> PokemonIds) : IClientRequest;
 public sealed record BoxNameRequest(string Name) : IClientRequest;
+public sealed record BoxSortLockRequest([property: JsonRequired] bool Locked) : IClientRequest;
+public sealed record BoxSkinRequest([property: JsonRequired] string SkinId) : IClientRequest;
 public sealed record StorageSlotPlacement(int FromBox, int FromSlot, int ToBox, int ToSlot,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OccupantId = null)
 {

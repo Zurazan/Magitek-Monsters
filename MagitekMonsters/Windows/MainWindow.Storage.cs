@@ -181,6 +181,7 @@ public sealed partial class MainWindow
     private void SortStorageBox(int box, StorageSort order)
     {
         if (CollectionLocked || pendingStorageBatch is not null || trainer is not { } current) return;
+        if (current.Collection.SortLockedBoxes?.Contains(box) == true) return;
         var contents = box == 0 ? current.Storage : storageInventory?.Boxes.GetValueOrDefault(box);
         if (contents is not { Count: > 0 }) return;
         var ordered = StorageBrowser.Sort(contents, order).ToArray();
@@ -198,6 +199,15 @@ public sealed partial class MainWindow
                 { ExpectedSlots = ordered.Select(pokemon => pokemon.BoxSlot).ToArray() };
         }
         Run(() => ExecuteStorageBatch(attempt), box == 0 ? "Sorting all PC boxes..." : $"Sorting {BoxLabel(box)}...");
+    }
+
+    private void SetStorageBoxSortLock(int box, bool locked)
+    {
+        if (box is < 1 or > StorageLimits.BoxCount || CollectionLocked || pendingStorageBatch is not null
+            || trainer?.Collection.SortLockedBoxes is null) return;
+        var label = BoxLabel(box);
+        Run(() => UpdateCollection(plugin.Api.SetBoxSortLock(box, locked, disposeCancellation.Token),
+            locked ? $"{label} locked from sorting." : $"{label} unlocked for sorting."), "Updating box sort lock...");
     }
 
     private async Task ExecuteStorageBatch(StorageBatchAttempt attempt)

@@ -7,6 +7,8 @@ public sealed class CollectionSettingsDto
     public MagitekMonsters.Services.TrainerCardPreferences? TrainerCard { get; set; }
     public List<TeamPresetDto> TeamPresets { get; set; } = [];
     public Dictionary<string, string> BoxNames { get; set; } = [];
+    public HashSet<int>? SortLockedBoxes { get; set; }
+    public Dictionary<int, string>? BoxSkins { get; set; }
 }
 
 public sealed class TeamPresetDto

@@ -41,6 +41,7 @@ public static class ApiRequestContracts
         Post<StorageMoveRequest>("/api/storage/move"), Post<StorageBoxRequest>("/api/storage/box"), Post<StorageBatchRequest>("/api/storage/batch"),
         Post<PokemonCollectionRequest>("/api/pokemon/{pokemonId}/collection"), Post<SavedTeamRequest>("/api/teams"),
         Post<EmptyRequest>("/api/teams/{presetId}/apply", true), Post<TeamExportRequest>("/api/teams/export"), Post<BoxNameRequest>("/api/boxes/{boxNumber}/name"),
+        Post<BoxSortLockRequest>("/api/boxes/{boxNumber}/sort-lock"), Post<BoxSkinRequest>("/api/boxes/{boxNumber}/skin"),
         Post<HeldItemRequest>("/api/pokemon/held-item"), Post<PokemonRequest>("/api/items/rare-candy"), Post<TrainingItemRequest>("/api/items/train"),
         Post<EvTrainingRequest>("/api/items/ev-plan/preview"), Post<EvTrainingRequest>("/api/items/ev-plan/apply"),
         Post<TeachMoveRequest>("/api/moves/teach"), Post<RelearnMoveRequest>("/api/moves/relearn"), Post<ResolveMoveRequest>("/api/moves/{learningId}/resolve"),

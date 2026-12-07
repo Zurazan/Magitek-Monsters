@@ -182,6 +182,12 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<TrainerSnapshotDto> RenameBox(int boxNumber, string name) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, $"/api/boxes/{boxNumber}/name", new BoxNameRequest(name), true, default);
 
+    internal Task<TrainerSnapshotDto> SetBoxSortLock(int boxNumber, bool locked, CancellationToken cancellationToken) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, $"/api/boxes/{boxNumber}/sort-lock", new BoxSortLockRequest(locked), true, cancellationToken);
+
+    internal Task<TrainerSnapshotDto> SetBoxSkin(int boxNumber, string skinId) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, $"/api/boxes/{boxNumber}/skin", new BoxSkinRequest(skinId), true, default);
+
     public Task<TrainerSnapshotDto> MoveToBox(string pokemonId, int boxNumber) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/storage/box", new StorageBoxRequest(pokemonId, boxNumber), true, default);
 

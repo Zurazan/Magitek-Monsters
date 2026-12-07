@@ -459,6 +459,7 @@ public sealed partial class MainWindow : Window, IDisposable
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();
+        if (mainSection != 2) previewBoxSkinId = null;
         DrawPokemonSummary();
         DrawFriendPicker();
     }

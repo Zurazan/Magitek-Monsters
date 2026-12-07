@@ -27,6 +27,8 @@
     <EmbeddedResource Include="Data\starter-previews.json" LogicalName="MagitekMonsters.StarterPreviews.json" />
     <EmbeddedResource Include="Data\species-display.json" LogicalName="MagitekMonsters.SpeciesDisplay.json" />
     <EmbeddedResource Include="Data\move-effects.json" LogicalName="MagitekMonsters.MoveEffects.json" />
+    <EmbeddedResource Include="Data\box-skins.json" LogicalName="MagitekMonsters.BoxSkins.json" />
+    <EmbeddedResource Include="Data\box-skins.png" LogicalName="MagitekMonsters.BoxSkins.png" />
     <ProjectReference Include="..\Contracts\MagitekMonsters.Contracts.csproj" />
     <ProjectReference Include="..\Tools\AssetCatalogCompiler\AssetCatalogCompiler.csproj" ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" GlobalPropertiesToRemove="TargetFramework;RuntimeIdentifier;SelfContained;Platform" />
     <PackageReference Include="SixLabors.ImageSharp" Version="4.1.3" />

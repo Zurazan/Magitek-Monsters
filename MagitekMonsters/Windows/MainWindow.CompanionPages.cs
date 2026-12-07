@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         var currency = rankTokens ? "RT" : "¥";
         var balance = rankTokens ? trainer.PvpProfile.RankTokens?.Balance ?? 0 : trainer.Currency;
         var quote = MartCatalog.Quote(current, InventoryCount(item.Id), pendingPurchaseQuantity, balance);
-        ImGui.TextWrapped(TrainerCard.IsCosmetic(item.Category) ? $"Permanently unlock {item.Name} for {currency} {price:N0}?"
+        ImGui.TextWrapped(BoxSkins.IsCosmeticUnlock(item.Category) ? $"Permanently unlock {item.Name} for {currency} {price:N0}?"
             : $"Buy {pendingPurchaseQuantity} x {item.Name} for {currency} {price:N0}?");
         ImGui.TextDisabled($"Balance after purchase: {currency} {Math.Max(0, balance - price):N0}");
         if (DrawConfirmationActions("Confirm purchase", CompanionAccent,
