@@ -9,6 +9,15 @@ namespace MagitekMonsters.Services;
 
 public sealed record EvolutionEnvironment(int EorzeaMinute, string Weather, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TerritoryTheme, long EorzeaDay)
 {
+    public string? WeatherName { get; init; }
+    public uint TerritoryId { get; init; }
+    private bool Day => EorzeaMinute >= 360 && EorzeaMinute < 1080;
+    private bool Dusk => EorzeaMinute >= 960 && EorzeaMinute < 1200;
+    private bool Rain => Weather is "rain" or "showers";
+    private long MoonPhase => EorzeaDay % 8;
+    internal (bool Day, bool Dusk, bool Rain, string? Theme, long MoonPhase) ReadinessKey =>
+        (Day, Dusk, Rain, TerritoryTheme, MoonPhase);
+
     public Contracts.EvolutionConditionsRequest ToRequest() => new(EorzeaMinute, Weather, TerritoryTheme, EorzeaDay);
     public static unsafe (EvolutionEnvironment? Environment, string Label) Read(string? territoryTheme = null)
     {
@@ -25,7 +34,8 @@ public sealed record EvolutionEnvironment(int EorzeaMinute, string Weather, [pro
         var weather = name switch { "Rain" => "rain", "Showers" => "showers", _ => "other" };
         var period = minute >= 360 && minute < 1080 ? "Day" : "Night";
         if (minute >= 960 && minute < 1200) period += " / Dusk";
-        return (new EvolutionEnvironment(minute, weather, territoryTheme, time / 86400), $"FFXIV: {minute / 60:00}:{minute % 60:00} ET | {period} | {name} | {territoryTheme ?? "Survey area"} | Moon cycle {(time / 86400) % 8 + 1}/8");
+        return (new EvolutionEnvironment(minute, weather, territoryTheme, time / 86400) { WeatherName = name, TerritoryId = Plugin.ClientState.TerritoryType },
+            $"FFXIV: {minute / 60:00}:{minute % 60:00} ET | {period} | {name} | {territoryTheme ?? "Survey area"} | Moon cycle {(time / 86400) % 8 + 1}/8");
     }
 
     public bool Matches(string? requiredTime, string? requiredWeather, List<EvolutionEnvironmentCheckDto>? checks = null)
@@ -33,19 +43,19 @@ public sealed record EvolutionEnvironment(int EorzeaMinute, string Weather, [pro
         var timeMatches = requiredTime switch
         {
             null => true,
-            "day" => EorzeaMinute >= 360 && EorzeaMinute < 1080,
-            "night" => EorzeaMinute < 360 || EorzeaMinute >= 1080,
-            "dusk" => EorzeaMinute >= 960 && EorzeaMinute < 1200,
+            "day" => Day,
+            "night" => !Day,
+            "dusk" => Dusk,
             _ => false
         };
-        if (!timeMatches || !(requiredWeather is null || requiredWeather == "rain" && Weather is "rain" or "showers")) return false;
+        if (!timeMatches || !(requiredWeather is null || requiredWeather == "rain" && Rain)) return false;
         foreach (var check in checks ?? [])
         {
             if (check.Values.Count == 0 || check.Kind == "theme" && string.IsNullOrEmpty(TerritoryTheme)) return false;
             var matches = check.Kind switch
             {
                 "theme" => check.Values.Contains(TerritoryTheme!),
-                "moon" => check.Values.Contains((EorzeaDay % 8).ToString()),
+                "moon" => check.Values.Contains(MoonPhase.ToString()),
                 _ => false
             };
             if (check.Negate ? matches : !matches) return false;

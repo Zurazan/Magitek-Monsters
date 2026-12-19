@@ -13,6 +13,9 @@ public sealed class Configuration : IPluginConfiguration
     public int Version { get; set; } = 1;
     public bool NotificationsEnabled { get; set; } = true;
     public bool MoveTypeHintsEnabled { get; set; } = true;
+    public int FieldReportHighlights { get; set; }
+    public bool ManualAdventure { get; set; }
+    public Dictionary<string, HashSet<string>> SeenWildPokemon { get; set; } = new();
     public bool BattleMoveAnimationsEnabled { get; set; } = true;
     public int BattleLogRetentionDays { get; set; } = BattleLogArchive.DefaultRetentionDays;
 
@@ -22,6 +25,7 @@ public sealed class Configuration : IPluginConfiguration
     public Dictionary<string, TrainerCardPreferences> TrainerCards { get; set; } = new();
     public Dictionary<string, CollectionWishlistPreferences> CollectionWishlists { get; set; } = new();
     public Dictionary<string, StorageSearchPreferences> StorageSearches { get; set; } = new();
+    public Dictionary<string, Dictionary<string, string>> FriendNotes { get; set; } = new();
     public Dictionary<string, Dictionary<string, bool>> FriendGroups { get; set; } = new();
 
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);

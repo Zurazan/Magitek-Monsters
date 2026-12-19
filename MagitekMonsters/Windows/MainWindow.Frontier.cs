@@ -16,6 +16,8 @@ public sealed partial class MainWindow
     private Dictionary<string, FrontierPayoutDto> frontierPayouts = [];
     private sealed record FrontierPurchase(string Owner, string RewardId, string Name, int Quantity, string RequestId);
     private FrontierPurchase? pendingFrontierPurchase;
+    private int frontierPage;
+    private int frontierFocus;
     private bool openFrontierRuns;
     private bool openBpExchange;
     private string? shownFrontierRunId;
@@ -32,10 +34,17 @@ public sealed partial class MainWindow
         openFrontierRuns = true;
         openBpExchange = false;
         shownFrontierRunId = null;
+        frontierPage = frontierFocus = 0;
         frontierFactory = false;
         frontierTeamModeChosen = false;
         frontierBracket = frontierMode = frontierRentalIndex = 0;
         frontierTeamIds.Clear();
+        frontierTeamOrder.Clear();
+        frontierPartySource = null;
+        frontierParty = [];
+        frontierSavedTeamSource = null;
+        frontierSavedTeam = [];
+        frontierOwnedLead = null;
         factoryViewKey = string.Empty;
         factoryPicks.Clear();
         factorySwapOut = factorySwapIn = string.Empty;
@@ -50,6 +59,7 @@ public sealed partial class MainWindow
         if (shownFrontierRunId != saved?.Id)
         {
             shownFrontierRunId = saved?.Id;
+            frontierFocus = 0;
             if (saved is not null)
             {
                 frontierFactory = saved.Facility == "factory";
@@ -57,41 +67,51 @@ public sealed partial class MainWindow
             }
         }
 
-        DrawFrontierHeading("Battle Frontier", 1.35f, $"{current.Frontier.Balance:N0} BP · {current.Frontier.LifetimeWins:N0} lifetime wins",
-            WalletAccent(WalletCurrency.BattlePoints));
-        ImGui.Spacing();
+        if (openBpExchange || openFrontierRuns)
+        {
+            frontierPage = openBpExchange ? 1 : 0;
+            if (openBpExchange) frontierRewardGroup = FrontierRewardGroup.Exchange;
+            openBpExchange = openFrontierRuns = false;
+            ImGui.SetScrollY(0);
+        }
 
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(9, 5) * CompanionScale);
-        if (!ImGui.BeginTabBar("FrontierDeskTabs", ImGuiTabBarFlags.FittingPolicyResizeDown))
+        DrawFrontierNavigation(current.Frontier, saved is not null);
+        ImGui.Separator();
+        ImGui.Spacing();
+        switch (frontierPage)
         {
-            ImGui.PopStyleVar();
-            return;
+            case 1: DrawFrontierRewards(current); break;
+            case 2: DrawFrontierAchievements(); break;
+            default: DrawFrontierRuns(current, saved); break;
         }
-        var runsLabel = saved is not null ? "Runs / Saved###FrontierRuns" : "Runs###FrontierRuns";
-        if (ImGui.BeginTabItem(runsLabel, openFrontierRuns && !openBpExchange ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
-        {
-            if (openFrontierRuns && !openBpExchange) { openFrontierRuns = false; ImGui.SetScrollY(0); }
-            DrawFrontierRuns(current, saved);
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("Rewards", openBpExchange ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
-        {
-            if (openBpExchange)
-            {
-                openBpExchange = false;
-                frontierRewardGroup = FrontierRewardGroup.Exchange;
-                ImGui.SetScrollY(0);
-            }
-            DrawFrontierRewards(current);
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("Achievements"))
-        {
-            DrawFrontierAchievements();
-            ImGui.EndTabItem();
-        }
-        ImGui.EndTabBar();
-        ImGui.PopStyleVar();
+    }
+
+    private void DrawFrontierNavigation(FrontierProgressDto progress, bool saved)
+    {
+        var scale = CompanionScale;
+        var start = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var right = start.X + width;
+        var balance = $"{progress.Balance:N0} BP · {progress.LifetimeWins:N0} wins";
+        var title = "Battle Frontier";
+        var height = 30 * scale;
+        var titleSize = ImGui.CalcTextSize(title) * 1.22f;
+        var tabs = saved ? "Runs (saved)" : "Runs";
+        var tabWidth = ImGui.CalcTextSize(tabs + "RewardsAchievements").X + 60 * scale + 2 * ImGui.GetStyle().ItemSpacing.X;
+        var space = Math.Max(titleSize.X, ImGui.CalcTextSize(balance).X) + 10 * scale;
+        var inline = width >= 2 * space + tabWidth;
+        ImGui.Dummy(new(titleSize.X, height));
+        ImGui.GetWindowDrawList().AddText(ImGui.GetFont(), ImGui.GetFontSize() * 1.22f,
+            start + new Vector2(0, (height - titleSize.Y) / 2), ImGui.GetColorU32(ImGuiCol.Text), title);
+        if (width >= 2 * space)
+            DrawGoalRightText(new(right, start.Y + (height - ImGui.GetTextLineHeight()) / 2), balance, WalletAccent(WalletCurrency.BattlePoints));
+        else DrawGoalText(balance, WalletAccent(WalletCurrency.BattlePoints));
+        if (inline) ImGui.SameLine(0, (width - tabWidth) / 2 - titleSize.X);
+        var previous = frontierPage;
+        if (PveSegment(tabs, frontierPage == 0, right, true)) frontierPage = 0;
+        if (PveSegment("Rewards", frontierPage == 1, right)) frontierPage = 1;
+        if (PveSegment("Achievements", frontierPage == 2, right)) frontierPage = 2;
+        if (previous != frontierPage) ImGui.SetScrollY(0);
     }
 
     private void DrawFrontierAbandonPopup()
@@ -154,7 +174,6 @@ public sealed partial class MainWindow
         }
         if (trainer?.User.Id != attempt.Owner) return;
         pendingFrontierPurchase = null;
-        RequestPokedexIfChanged(trainer.Pokedex, result.Pokedex);
         trainer = result;
         SetStatus("Frontier reward received. BP and purchase history saved.");
     }
@@ -174,7 +193,7 @@ public sealed partial class MainWindow
         trainer!.ActiveEncounter = encounter;
         refreshState.Trainer();
         mainSection = 0;
-        await InSession(ResumeWildBattle(encounter.Id));
+        await InSession(OpenEncounter(encounter));
         SetStatus(encounter.Pokemon.Shiny ? $"A shiny {encounter.Pokemon.Species} appeared!" : $"Research encounter: {encounter.Pokemon.Species}. Your permit remains permanent.");
     }
 }

@@ -18,19 +18,15 @@ public sealed partial class MainWindow
             if (trainer is null || pending.Generation != plugin.Connection.Generation) continue;
             var update = pending.Update;
             if (update.Raid is { } room && (raidRoom?.Id == room.Id || trainer.ActiveRaidId == room.Id))
-            { ApplyRaid(room); nextRaidPollAt = DateTimeOffset.UtcNow.AddSeconds(10); }
+                UpdateRaid(room, fromPush: true);
             if (update.Battle is not { } next) continue;
             if (update.Name == "pvp.battle.updated")
             {
                 if (pvpStatus?.Battle?.Id != next.Id) { serverPvpRefreshRequested = true; continue; }
-                if (LiveStateOrder.IsOlder(next, pvpStatus.Battle)) continue;
-                pvpStatus.Battle = next;
-                nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(10);
-                if (next.Status != "active") { serverPvpRefreshRequested = true; refreshState.Trainer(); }
-                if (next.Status == "error" && !string.IsNullOrWhiteSpace(next.Error)) SetStatus(next.Error, isError: true);
+                if (ApplyPvpBattleUpdate(next)) nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(BattlePollSeconds(next));
             }
-            else if (battle?.Id == next.Id && !LiveStateOrder.IsOlder(next, battle))
-            { ApplyBattleResponse(next); nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(10); }
+            else if ((battleRecoveryId ?? battle?.Id) == next.Id && !LiveStateOrder.IsOlder(next, battle))
+            { ApplyBattleResponse(next); nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(BattlePollSeconds(next)); }
         }
     }
 }

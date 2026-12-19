@@ -9,140 +9,186 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private const int LeagueMedicineLimit = 3;
     private string leagueTargetId = string.Empty;
     private string leagueItemId = "potion";
     private string leagueMoveId = string.Empty;
     private string leaguePocket = "Healing";
     private int leagueItemPage;
 
-    private void DrawLeagueNextOpponent(OpponentDto? next, LeagueRunDto run)
+    private static void DrawLeagueMedicineAllowance(LeagueRunDto run)
     {
         var scale = CompanionScale;
-        var line = ImGui.GetTextLineHeightWithSpacing();
-        var start = ImGui.GetCursorScreenPos();
+        var line = ImGui.GetTextLineHeight();
         var width = ImGui.GetContentRegionAvail().X;
-        var wide = width >= 600 * scale;
-        var teamWidth = wide ? Math.Min(270 * scale, width * .4f) : width - 20 * scale;
-        var textWidth = Math.Max(1, width - 20 * scale - (wide ? teamWidth + 12 * scale : 0));
-        var team = next?.TeamSpecies.ToArray() ?? [];
-        var teamRows = team.Length == 0 ? 0 : (team.Length + Math.Max(1, (int)(teamWidth / (44 * scale))) - 1) / Math.Max(1, (int)(teamWidth / (44 * scale)));
-        var height = (wide ? Math.Max(line * 3, teamRows * 44 * scale) : line * 3 + teamRows * 44 * scale) + 20 * scale;
+        var start = ImGui.GetCursorScreenPos();
+        var uses = Math.Clamp(LeagueMedicineLimit - run.CheckpointActions, 0, LeagueMedicineLimit);
+        var title = uses > 0 ? "Use medicine before the next fight" : "Checkpoint item limit reached";
+        const string note = "Item uses from the last fight count here.";
+        var allowance = $"{uses} of {LeagueMedicineLimit} uses left";
+        var countWidth = ImGui.CalcTextSize(allowance).X;
+        var inset = 9 * scale;
+        var icon = 26 * scale;
+        var left = start.X + inset + icon + 6 * scale;
+        var right = start.X + width - inset;
+        var inline = right - left >= countWidth + 12 * scale + Math.Max(ImGui.CalcTextSize(title).X, ImGui.CalcTextSize(note).X);
+        var height = 2 * inset + 2 * line + 2 * scale + (inline ? 0 : line + 10 * scale);
+        var color = uses > 0 ? PokemonYellow : PokemonOrange;
         var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionSurface), 4 * scale);
-        draw.AddRect(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionMuted with { W = .3f }), 4 * scale);
-        ImGui.SetCursorScreenPos(start + new Vector2(10 * scale));
-        var heading = $"NEXT OPPONENT / FIGHT {run.Stage + 1} OF {run.OpponentIds.Count}";
-        if (next is null) DrawClippedText(heading, textWidth, CompanionMuted);
-        else DrawPveFormatLine(heading, textWidth, run.DoublesEnabled && next.GameType == "doubles", CompanionMuted);
-        ImGui.SetCursorScreenPos(start + new Vector2(10 * scale, 10 * scale + line));
-        DrawClippedText(next is null ? "League opponent" : $"{next.Name} / Lv. {next.RecommendedLevel}{(next.Specialty.Length > 0 ? " / " + next.Specialty : "")}", textWidth, CompanionAccent);
-        ImGui.SetCursorScreenPos(start + new Vector2(10 * scale, 10 * scale + line * 2));
-        DrawClippedText(next?.TacticalHint ?? "Your next League fight is ready.", textWidth, CompanionMuted);
-        if (ImGui.IsItemHovered() && next is not null) ImGui.SetTooltip(next.TacticalHint);
-        if (team.Length > 0)
+        var end = start + new Vector2(width, height);
+        draw.AddRectFilled(start, end, ImGui.GetColorU32(Vector4.Lerp(CompanionSurface, color, .13f)), 4 * scale);
+        draw.AddRect(start, end, ImGui.GetColorU32(color with { W = .45f }), 4 * scale);
+        draw.AddRectFilled(start, new(start.X + 3 * scale, end.Y), ImGui.GetColorU32(color), 3 * scale);
+        EmeraldUi.Draw("item/hyperpotion", start + new Vector2(inset, inset), new(icon));
+        var textWidth = right - left - (inline ? countWidth + 12 * scale : 0);
+        if (ImGui.CalcTextSize(title).X > textWidth) title = uses > 0 ? "Use medicine here" : "Item limit reached";
+        RaidText(new(left, start.Y + inset), textWidth, title, color);
+        RaidText(new(left, start.Y + inset + line + 2 * scale), textWidth, note, CompanionMuted);
+        var count = new Vector2(inline ? right - countWidth : left, start.Y + inset + (inline ? 0 : 2 * line + 5 * scale));
+        RaidText(count, Math.Min(countWidth, right - count.X), allowance, color);
+        var pip = Math.Min(18 * scale, (Math.Min(countWidth, right - count.X) - 8 * scale) / LeagueMedicineLimit);
+        for (var index = 0; index < LeagueMedicineLimit && pip > 0; index++)
         {
-            ImGui.SetCursorScreenPos(start + new Vector2(wide ? width - teamWidth - 10 * scale : 10 * scale, wide ? 10 * scale : line * 3 + 10 * scale));
-            DrawPveTeamStrip(team, teamWidth);
+            var pos = count + new Vector2(index * (pip + 4 * scale), line + 4 * scale);
+            draw.AddRectFilled(pos, pos + new Vector2(pip, 3 * scale),
+                ImGui.GetColorU32(index < uses ? color : CompanionPanelBorder), scale);
         }
-        ImGui.SetCursorScreenPos(start);
-        ImGui.Dummy(new Vector2(width, height));
+        ImGui.Dummy(new(width, height));
     }
 
     private void DrawLeagueCheckpointBag(LeagueRunDto run)
     {
-        var scale = CompanionScale;
-        var gap = 6 * scale;
-        var line = ImGui.GetTextLineHeight();
-        var width = ImGui.GetContentRegionAvail().X;
-        var heading = ImGui.GetCursorScreenPos();
-        var allowance = $"{Math.Max(0, 3 - run.CheckpointActions)} / 3 actions left";
-        var allowanceWidth = ImGui.CalcTextSize(allowance).X;
-        DrawClippedText("BAG / CHECKPOINT MEDICINE", Math.Max(1, width - allowanceWidth - gap), CompanionAccent);
-        ImGui.SetCursorScreenPos(new(heading.X + width - allowanceWidth, heading.Y));
-        ImGui.TextColored(PokemonOrange, allowance);
-        ImGui.Spacing();
-
+        var wide = ImGui.GetContentRegionAvail().X >= 510 * CompanionScale;
         var owned = GetBattleMedicine();
-        var selected = owned.FirstOrDefault(item => item.Id == leagueItemId);
-        if (!owned.Any(item => BattleBag.Pocket(item) == leaguePocket)) leaguePocket = selected is not null ? BattleBag.Pocket(selected) : owned.Count > 0 ? BattleBag.Pocket(owned[0]) : "Healing";
-        var items = GetBattlePocket(leaguePocket);
-        if (!items.Any(item => item.Id == leagueItemId)) leagueItemId = items.FirstOrDefault()?.Id ?? string.Empty;
-        foreach (var pocket in BattlePockets)
+        if (GetBattlePocket(leaguePocket).Count == 0 && owned.Count > 0) leaguePocket = BattleBag.Pocket(owned[0]);
+        if (wide)
         {
-            if (pocket != "Healing") ImGui.SameLine();
-            ImGui.BeginDisabled(GetBattlePocket(pocket).Count == 0);
-            if (DrawAccentButton(pocket + "##LeaguePocket", new Vector2(ImGui.CalcTextSize(pocket).X + 16 * scale, ImGui.GetFrameHeight()),
-                pocket == leaguePocket ? CompanionAccent : CompanionMuted))
-            { leaguePocket = pocket; leagueItemPage = 0; }
-            ImGui.EndDisabled();
+            if (!ImGui.BeginTable("LeagueCheckpointRecovery", 2, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX)) return;
+            ImGui.TableNextColumn();
+            DrawLeagueCheckpointParty(run, LeagueMedicineInPocket());
+            ImGui.TableNextColumn();
+            DrawLeagueCheckpointItems(run, pageSize: 4);
+            ImGui.EndTable();
         }
-        items = GetBattlePocket(leaguePocket);
-        if (!items.Any(item => item.Id == leagueItemId)) leagueItemId = items.FirstOrDefault()?.Id ?? string.Empty;
-        selected = items.FirstOrDefault(item => item.Id == leagueItemId);
+        else
+        {
+            DrawLeagueCheckpointItems(run, pageSize: 3);
+            ImGui.Separator();
+            DrawLeagueCheckpointParty(run, LeagueMedicineInPocket());
+        }
+    }
 
-        var wide = width >= 520 * scale;
-        var cardHeight = Math.Max(76 * scale, line * 3 + 16 * scale);
-        var itemHeight = Math.Max(42 * scale, line * 2 + 10 * scale);
-        var columns = width >= 300 * scale ? 2 : 1;
-        var rows = Math.Max(1, (run.Vitals.Count + columns - 1) / columns);
-        var partyHeight = rows * (cardHeight + gap) - gap;
-        var pageSize = wide ? Math.Max(1, (int)((partyHeight + gap) / (itemHeight + gap))) : 4;
+    private ShopItemDto? LeagueMedicineInPocket()
+    {
+        var items = GetBattlePocket(leaguePocket);
+        var selected = items.FirstOrDefault(item => item.Id == leagueItemId) ?? items.FirstOrDefault();
+        if (leagueItemId != selected?.Id)
+        {
+            leagueItemId = selected?.Id ?? string.Empty;
+            leagueMoveId = string.Empty;
+            leagueItemPage = 0;
+        }
+        return selected;
+    }
+
+    private void DrawLeagueCheckpointParty(LeagueRunDto run, ShopItemDto? item)
+    {
+        ImGui.TextColored(CompanionAccent, "Your party");
+        SelectLeagueMedicineTarget(run, item);
+        var scale = CompanionScale;
+        var line = ImGui.GetTextLineHeight();
+        var height = Math.Max(40 * scale, 2 * line + 10 * scale);
+        foreach (var pokemon in run.Vitals)
+        {
+            var hp = BattleBag.Health(pokemon);
+            var reason = item is null ? "" : BattleBag.Reason(item, pokemon);
+            var eligible = !busy && item is not null && reason.Length == 0 && run.CheckpointActions < LeagueMedicineLimit;
+            if (DrawPveCardSurface("LeagueTarget##" + pokemon.PokemonId, height, item is not null && leagueTargetId == pokemon.PokemonId,
+                out var min, out var max, out _, eligible))
+            {
+                leagueTargetId = pokemon.PokemonId;
+                leagueMoveId = string.Empty;
+            }
+            if (!ImGui.IsItemVisible()) continue;
+            var icon = 29 * scale;
+            var gender = trainer?.Party.FirstOrDefault(member => member.Id == pokemon.PokemonId)?.Gender;
+            DrawPokemonIconAt(pokemon.Species, pokemon.Shiny, min + new Vector2(6 * scale, (height - icon) / 2), new(icon), gender, hp.Fainted);
+            var left = min.X + icon + 12 * scale;
+            var right = max.X - 7 * scale;
+            var top = min.Y + 4 * scale;
+            var numbers = hp.Fainted ? "Fainted" : $"{hp.Hp}/{hp.MaxHp}";
+            var numbersWidth = ImGui.CalcTextSize(numbers).X;
+            var end = right - numbersWidth - 5 * scale;
+            RaidText(new(left, top), end - left, pokemon.Name, Vector4.One);
+            RaidText(new(right - numbersWidth, top), numbersWidth, numbers, hp.Fainted ? PokemonOrange : CompanionMuted);
+            var bar = new Vector2(left, max.Y - 9 * scale);
+            if (!hp.Fainted && hp.Status.Length > 0)
+            {
+                var badgeWidth = 28 * scale;
+                if (!DrawAilment(hp.Status, new(right - badgeWidth, top + line), badgeWidth))
+                    RaidText(new(right - badgeWidth, top + line), badgeWidth, hp.Status.ToUpperInvariant(), PokemonYellow);
+                end = Math.Min(end, right - badgeWidth - 5 * scale);
+            }
+            var draw = ImGui.GetWindowDrawList();
+            var length = Math.Max(0, end - left);
+            draw.AddRectFilled(bar, bar + new Vector2(length, 4 * scale), ImGui.GetColorU32(CompanionPanelBorder), scale);
+            if (hp.Ratio > 0) draw.AddRectFilled(bar, bar + new Vector2(length * hp.Ratio, 4 * scale),
+                ImGui.GetColorU32(hp.Ratio <= .2f ? PokemonRed : hp.Ratio <= .5f ? PokemonYellow : PokemonGreen), scale);
+            if (ImGui.IsItemHovered())
+            {
+                var status = hp.Status.Equals("tox", StringComparison.OrdinalIgnoreCase) ? "Badly poisoned" : PartyHealthStatus(pokemon);
+                var moves = string.Join("\n", pokemon.Moves.Select(move => $"{move.Name} / {move.Pp}/{move.MaxPp} PP"));
+                ImGui.SetTooltip($"{pokemon.Name} · {numbers}{(status.Length == 0 || hp.Fainted ? "" : " / " + status)}\n{moves}{(reason.Length == 0 ? "" : "\n" + reason)}");
+            }
+        }
+    }
+
+    private void DrawLeagueCheckpointItems(LeagueRunDto run, int pageSize)
+    {
+        var scale = CompanionScale;
+        ImGui.TextColored(CompanionAccent, "Checkpoint Bag");
+        var hasHealing = GetBattlePocket("Healing").Count > 0;
+        var hasPp = GetBattlePocket("PP").Count > 0;
+        if (!hasHealing && !hasPp)
+        {
+            ImGui.TextWrapped("No battle medicine in your Bag.");
+            return;
+        }
+        ImGui.BeginDisabled(!hasHealing);
+        if (DrawAccentButton("Healing##LeaguePocket", Vector2.Zero, leaguePocket == "Healing" ? CompanionAccent : CompanionMuted))
+        { leaguePocket = "Healing"; leagueItemPage = 0; }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!hasPp);
+        if (DrawAccentButton("PP##LeaguePocket", Vector2.Zero, leaguePocket == "PP" ? CompanionAccent : CompanionMuted))
+        { leaguePocket = "PP"; leagueItemPage = 0; }
+        ImGui.EndDisabled();
+        var items = GetBattlePocket(leaguePocket);
+        LeagueMedicineInPocket();
         ImGui.PushID("LeagueMedicinePager");
-        if (items.Count > pageSize && width >= 360 * scale) ImGui.SameLine();
         DrawBattleTrayPager(items.Count, pageSize, ref leagueItemPage);
         ImGui.PopID();
-        ImGui.Spacing();
-        var start = ImGui.GetCursorScreenPos();
-        var itemWidth = wide ? Math.Min(210 * scale, width * .3f) : (width - gap) / 2;
-        var labelHeight = line + gap;
-        DrawClippedText("ITEMS", wide ? itemWidth : width, CompanionMuted);
-        var visible = Math.Min(pageSize, Math.Max(0, items.Count - leagueItemPage * pageSize));
-        for (var slot = 0; slot < visible; slot++)
+        var itemHeight = Math.Max(42 * scale, 2 * ImGui.GetTextLineHeight() + 10 * scale);
+        var start = leagueItemPage * pageSize;
+        var width = ImGui.GetContentRegionAvail().X;
+        for (var index = start; index < Math.Min(items.Count, start + pageSize); index++)
         {
-            var item = items[leagueItemPage * pageSize + slot];
-            ImGui.SetCursorScreenPos(start + new Vector2(wide ? 0 : slot % 2 * (itemWidth + gap), labelHeight + (wide ? slot : slot / 2) * (itemHeight + gap)));
-            if (DrawBattleTrayCard("league-item-" + item.Id, item.Name, $"x{InventoryCount(item.Id):N0} / {BattleBag.Summary(item)}", itemWidth, itemHeight,
-                item.Id == leagueItemId, "", $"{item.Name} x{InventoryCount(item.Id):N0}\n{BattleBag.Summary(item)}\n{item.Description}", item.Id))
-            { leagueItemId = item.Id; leagueMoveId = string.Empty; }
+            var item = items[index];
+            var quantity = $"×{InventoryCount(item.Id):N0}";
+            var summary = BattleBag.Summary(item);
+            if (DrawBattleTrayCard("league-item-" + item.Id, item.Name, $"{quantity} / {summary}", width, itemHeight,
+                item.Id == leagueItemId, "", out var hovered, item.Id))
+            {
+                leagueItemId = item.Id;
+                leagueMoveId = string.Empty;
+            }
+            if (hovered) ImGui.SetTooltip($"{item.Name} {quantity}\n{summary}\n{item.Description}");
         }
-        var inventoryHeight = Math.Max(itemHeight, (wide ? visible : (visible + 1) / 2) * (itemHeight + gap) - gap);
-        if (owned.Count == 0)
-        {
-            ImGui.SetCursorScreenPos(start + new Vector2(0, labelHeight));
-            DrawBattleInfoLines("No battle medicine in your Bag. Buy supplies before your next run.", wide ? itemWidth : width, 3, CompanionMuted);
-            inventoryHeight = Math.Max(inventoryHeight, line * 3 + gap);
-        }
-
-        selected = items.FirstOrDefault(item => item.Id == leagueItemId);
+        var selected = LeagueMedicineInPocket();
         var target = SelectLeagueMedicineTarget(run, selected);
-        var partyX = wide ? itemWidth + gap : 0;
-        var partyY = wide ? 0 : labelHeight + inventoryHeight + gap * 2;
-        var partyWidth = width - partyX;
-        ImGui.SetCursorScreenPos(start + new Vector2(partyX, partyY));
-        DrawClippedText("CHOOSE A TARGET", partyWidth, CompanionMuted);
-        var targetWidth = (partyWidth - (columns - 1) * gap) / columns;
-        for (var slot = 0; slot < run.Vitals.Count; slot++)
-        {
-            var pokemon = run.Vitals[slot];
-            var hp = BattleBag.Health(pokemon);
-            var reason = selected is null ? "" : BattleBag.Reason(selected, pokemon);
-            var preview = selected is null ? "" : BattleBag.Preview(selected, pokemon, leagueMoveId);
-            var tooltip = $"{pokemon.Name}\n{hp.Label}\n{preview}\n" + string.Join("\n", pokemon.Moves.Select(move => $"{move.Name} / {move.Pp}/{move.MaxPp} PP"));
-            ImGui.SetCursorScreenPos(start + new Vector2(partyX + slot % columns * (targetWidth + gap), partyY + labelHeight + slot / columns * (cardHeight + gap)));
-            if (DrawBattleTrayCard("league-target-" + pokemon.PokemonId, pokemon.Name, hp.Label, targetWidth, cardHeight,
-                leagueTargetId == pokemon.PokemonId, reason, tooltip, pokemon.Species, true, hp.Ratio, pokemon.Shiny,
-                selected is null ? "Carried team" : preview))
-            { leagueTargetId = pokemon.PokemonId; leagueMoveId = string.Empty; }
-        }
-        var bodyHeight = Math.Max(labelHeight + inventoryHeight, partyY + labelHeight + partyHeight);
-        ImGui.SetCursorScreenPos(start + new Vector2(0, bodyHeight + gap));
-        DrawClippedText("HP, status and PP carry over. Team builds stay locked.", width, CompanionMuted);
-        target = SelectLeagueMedicineTarget(run, selected);
         if (target is not null && selected?.BattleEffect == "pp-restore") DrawLeagueMedicineMoves(target);
-        ImGui.Spacing();
+        ImGui.Separator();
         DrawLeagueMedicineAction(run, selected, target);
-        ImGui.Spacing();
-        DrawBattleInfoLines("Uses one owned item and one action. Shared with the fight you just cleared.", width, 2, CompanionMuted);
     }
 
     private LeagueVitalDto? SelectLeagueMedicineTarget(LeagueRunDto run, ShopItemDto? item)
@@ -179,34 +225,18 @@ public sealed partial class MainWindow
     private void DrawLeagueMedicineAction(LeagueRunDto run, ShopItemDto? item, LeagueVitalDto? target)
     {
         var scale = CompanionScale;
-        var width = ImGui.GetContentRegionAvail().X;
-        var start = ImGui.GetCursorScreenPos();
-        var wide = width >= 520 * scale;
-        var line = ImGui.GetTextLineHeightWithSpacing();
         var buttonHeight = Math.Max(30 * scale, ImGui.GetFrameHeight());
-        var buttonWidth = Math.Min(width - 16 * scale, Math.Max(155 * scale, ImGui.CalcTextSize("Use " + item?.Name).X + 24 * scale));
-        var height = Math.Max(buttonHeight, line * 2) + 16 * scale + (wide ? 0 : buttonHeight + 8 * scale);
-        var preview = run.CheckpointActions >= 3 ? "No medicine actions left." : item is null ? "No medicine owned." : target is null ? "No party member needs this item." : BattleBag.Preview(item, target, leagueMoveId);
-        var enabled = !busy && run.CheckpointActions < 3 && item is not null && target is not null && BattleBag.Reason(item, target).Length == 0
+        var spent = run.CheckpointActions >= LeagueMedicineLimit;
+        var preview = spent ? "No item uses left." : item is null ? "No medicine owned." : target is null ? "No party member needs this item." : BattleBag.Preview(item, target, leagueMoveId);
+        var enabled = !busy && !spent && item is not null && target is not null && BattleBag.Reason(item, target).Length == 0
             && (item.BattleEffect != "pp-restore" || target.Moves.Any(move => move.Id == leagueMoveId && move.Pp < move.MaxPp));
-        var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionSurface), 4 * scale);
-        draw.AddRect(start, start + new Vector2(width, height), ImGui.GetColorU32(CompanionMuted with { W = .3f }), 4 * scale);
-        ImGui.SetCursorScreenPos(start + new Vector2(8 * scale));
-        if (item is not null) DrawItemImage(item.Id, new Vector2(30 * scale));
-        var textX = item is null ? 8 * scale : 44 * scale;
-        var textWidth = Math.Max(1, width - textX - 8 * scale - (wide ? buttonWidth + 12 * scale : 0));
-        ImGui.SetCursorScreenPos(start + new Vector2(textX, 8 * scale));
-        DrawClippedText((item?.Name ?? "Checkpoint Bag") + (target is null ? "" : " > " + target.Name), textWidth, Vector4.One);
-        ImGui.SetCursorScreenPos(start + new Vector2(textX, 8 * scale + line));
-        DrawClippedText(preview, textWidth, enabled ? CompanionAccent : CompanionMuted);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(preview);
-        ImGui.SetCursorScreenPos(start + new Vector2(wide ? width - buttonWidth - 8 * scale : 8 * scale, wide ? (height - buttonHeight) / 2 : height - buttonHeight - 8 * scale));
+        var width = ImGui.GetContentRegionAvail().X;
+        if (item is not null)
+            DrawClippedText(target is null ? item.Name : $"{item.Name} → {target.Name}", width, Vector4.One);
+        DrawClippedText(preview, width, enabled ? PokemonGreen : CompanionMuted);
         ImGui.BeginDisabled(!enabled);
-        if (DrawAccentButton("Use " + (item?.Name ?? "medicine") + "##LeagueUseMedicine", new Vector2(wide ? buttonWidth : width - 16 * scale, buttonHeight), CompanionAccent))
+        if (DrawAccentButton((spent ? "No uses left" : $"Use {item?.Name ?? "medicine"}") + "##LeagueUseMedicine", new(-1, buttonHeight), PokemonYellow))
             Run(() => HealLeague(item!.BattleEffect == "pp-restore"), "Using checkpoint medicine...");
         ImGui.EndDisabled();
-        ImGui.SetCursorScreenPos(start);
-        ImGui.Dummy(new Vector2(width, height));
     }
 }

@@ -11,6 +11,22 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private sealed record ResultActions(BattleResultDto Result, List<PendingMoveDto>? Moves, int Count,
+        List<EvolutionOptionDto>? Options, PendingMoveDto[] Pending, List<(EvolutionOptionDto First, int Count)> Evolutions);
+
+    private ResultActions? resultActions;
+    private ResultActions GetResultActions(BattleResultDto result, TrainerSnapshotDto? player)
+    {
+        var moves = player?.PendingMoves;
+        var count = moves?.Count ?? 0;
+        if (resultActions is { } cached && cached.Result == result && cached.Moves == moves
+            && cached.Count == count && cached.Options == player?.EvolutionOptions) return cached;
+        var ids = result.Party.Select(entry => entry.PokemonId).ToHashSet();
+        return resultActions = new(result, moves, count, player?.EvolutionOptions,
+            moves?.Where(move => ids.Contains(move.PokemonId)).ToArray() ?? [],
+            player is null ? [] : ReadyBattleResultEvolutions(ids));
+    }
+
     private string resultObservedBattle = string.Empty;
     private string resultTrainerBattle = string.Empty;
     private int? resultTrainerRevision;
@@ -54,6 +70,9 @@ public sealed partial class MainWindow
         var newResult = resultObservedBattle != current.Id;
         if (newResult)
         {
+            ClearVictory();
+            showVictory = current.Result?.LeagueVictory is not null;
+            victoryUid = imageOnly = false;
             resultObservedBattle = current.Id;
             CloseBattleResultMoveReview();
             resultMoveOutcome = null;
@@ -62,6 +81,11 @@ public sealed partial class MainWindow
         }
         var scale = CompanionScale;
         var width = ImGui.GetContentRegionAvail().X;
+        if (current.Result?.LeagueVictory is { } victory)
+        {
+            if (showVictory) { DrawLeagueVictory(victory); return; }
+            if (DrawAccentSmallButton("Hall of Fame", PokemonYellow)) showVictory = true;
+        }
         var label = current.Kind == "wild" ? "WILD ENCOUNTER" : current.FrontierId is not null ? "BATTLE FRONTIER" : current.LeagueId is not null ? "LEAGUE RUN" : "TRAINER BATTLE";
         DrawClippedText($"{label} / RESULTS", width, CompanionAccent);
         ImGui.TextColored(current.Status is "won" or "caught" ? PokemonGreen : current.Status == "lost" ? PokemonRed : PokemonOrange,
@@ -83,11 +107,11 @@ public sealed partial class MainWindow
         if (newResult) ImGui.SetScrollY(0);
         if (current.Result is { } result)
         {
-            var ids = result.Party.Select(entry => entry.PokemonId).ToHashSet();
             var roster = ObserveStorageOwner();
             var resultTrainer = resultTrainerBattle == current.Id ? trainer : null;
-            var pending = resultTrainer?.PendingMoves.Where(move => ids.Contains(move.PokemonId)).ToArray() ?? [];
-            var evolutions = resultTrainer is null ? [] : ReadyBattleResultEvolutions(ids);
+            var actions = GetResultActions(result, resultTrainer);
+            var pending = actions.Pending;
+            var evolutions = actions.Evolutions;
             var milestones = result.Capture is not null || result.CaptureAvailable || result.Badges.Count > 0
                 || result.Medals.Count > 0 || result.CollectionPoints > 0 || result.Party.Any(entry => entry.LearnedMoves.Count > 0)
                 || evolutions.Count > 0;
@@ -161,7 +185,7 @@ public sealed partial class MainWindow
             ImGui.PushStyleColor(ImGuiCol.ChildBg, leveled ? new Vector4(0.13f, 0.17f, 0.23f, 1) : CompanionSurface);
             ImGui.BeginChild("ResultPokemon", new Vector2(0, layout.CardHeight), true, FixedBattlePanel);
             var origin = ImGui.GetCursorPos();
-            DrawPokemonIcon(pokemon?.Appearance ?? entry.Species, entry.Shiny, new Vector2(40 * scale));
+            DrawPokemonIcon(pokemon?.Appearance ?? entry.Species, entry.Shiny, new Vector2(40 * scale), pokemon?.Gender ?? entry.Gender, vital?.Hp == 0);
             var textOrigin = origin + new Vector2(48 * scale, 0);
             ImGui.SetCursorPos(textOrigin);
             var available = ImGui.GetContentRegionAvail().X;
@@ -234,7 +258,7 @@ public sealed partial class MainWindow
         if (result.Capture is { } capture)
         {
             ImGui.TextColored(capture.NewSpecies ? PokemonGreen : CompanionAccent, capture.NewSpecies ? "NEW POKÉDEX ENTRY" : "POKÉMON CAUGHT");
-            DrawPokemonIcon(capture.Species, capture.Shiny, new Vector2(58 * CompanionScale));
+            DrawPokemonImage(capture.Species, capture.Shiny, new Vector2(58 * CompanionScale), capture.Gender);
             ImGui.TextWrapped($"{(capture.Shiny ? "★ " : "")}{capture.Name} / Lv. {capture.Level}");
             ImGui.TextWrapped(capture.InParty ? "Added to your party." : "Added to PC Storage.");
             ImGui.BeginDisabled(busy || !synchronized);
@@ -253,11 +277,16 @@ public sealed partial class MainWindow
         if (result.CaptureAvailable)
         {
             ImGui.TextColored(PokemonGreen, "CAPTURE OPPORTUNITY");
-            ImGui.TextWrapped("The boss is defeated. Catch it in the follow-up wild battle.");
-            ImGui.BeginDisabled(busy || !synchronized || trainer?.ActiveEncounter is null);
-            if (DrawAccentButton("Start capture battle", new Vector2(-1, 30 * CompanionScale), PokemonGreen) && trainer?.ActiveEncounter is { } encounter)
-                Run(async () => { await InSession(ResumeWildBattle(encounter.Id, IsEventBattle(current))); mainSection = 0; }, "Opening your capture opportunity...");
-            ImGui.EndDisabled(); ImGui.Spacing();
+            var (encounter, message) = ResultCaptureOffer(current, result, synchronized);
+            ImGui.TextWrapped(message);
+            if (encounter is not null)
+            {
+                ImGui.BeginDisabled(busy);
+                if (DrawAccentButton("Start capture battle", new Vector2(-1, 30 * CompanionScale), PokemonGreen))
+                    Run(async () => { await InSession(ResumeWildBattle(encounter.Id, IsEventEncounter(encounter))); mainSection = 0; }, "Opening your capture opportunity...");
+                ImGui.EndDisabled();
+            }
+            ImGui.Spacing();
         }
         if (!synchronized || roster is null)
         {
@@ -286,6 +315,17 @@ public sealed partial class MainWindow
         else if (evolutions.Count > 0) ImGui.TextWrapped("You can also evolve later from your Pokémon’s menu.");
         else if (!hasPendingMoves && resultMoveOutcome is null && result.Capture is null && !result.CaptureAvailable && result.Badges.Count == 0 && result.Medals.Count == 0)
             ImGui.TextWrapped(current.Status == "lost" ? "Your progress is saved. Rest your party before trying again." : "Party progress saved. Ready for your next challenge.");
+    }
+
+    private (EncounterDto? Encounter, string Message) ResultCaptureOffer(BattleSnapshotDto current, BattleResultDto result, bool synchronized)
+    {
+        var now = ServerNow;
+        if (synchronized && trainer?.ActiveEncounter is { Status: "active" } encounter && encounter.BossBattleId == current.Id
+            && DateTimeOffset.TryParse(encounter.ExpiresAt, out var expires))
+            return expires <= now ? (null, "This capture opportunity has expired.")
+                : (encounter, "The boss is defeated. Catch it in the follow-up wild battle.");
+        if (result.CaptureExpiresAt <= now) return (null, "This capture opportunity has expired.");
+        return (null, synchronized ? "This capture opportunity has closed." : "Checking your capture opportunity…");
     }
 
     private void DrawBattleResultFooter(BattleSnapshotDto current, OpponentDto? rematch, bool footerInline, bool partyActionsInline)
@@ -321,7 +361,12 @@ public sealed partial class MainWindow
         var section = current is null ? null : BattleResultDestination(current).Section;
         if (current is null || trainer is null || current.Status == "active" || current.Revision is null || resultTrainerBattle != current.Id
             || resultTrainerRevision != current.Revision || !RegionalLeaguePresentation.ResultReady(current, trainer.LeagueRun))
-            await InSession(RefreshTrainer());
+        {
+            if (trainer is not null && current is { Status: not "active", LeagueId: null, FrontierId: null })
+                refreshState.Trainer();
+            else
+                await InSession(RefreshTrainer());
+        }
         if (current is not null && !RegionalLeaguePresentation.ResultReady(current, trainer?.LeagueRun))
         {
             refreshState.Trainer();
@@ -495,8 +540,8 @@ public sealed partial class MainWindow
             }
             if (ImGui.BeginTable("ResultEvolutionSprites", 2, ImGuiTableFlags.SizingStretchSame))
             {
-                ImGui.TableNextColumn(); DrawPokemonIcon(pokemon.Appearance, pokemon.Shiny, new Vector2(90 * CompanionScale)); ImGui.TextUnformatted(pokemon.DisplaySpecies);
-                ImGui.TableNextColumn(); DrawPokemonIcon(route.TargetAppearance.Length > 0 ? route.TargetAppearance : route.TargetSpecies, pokemon.Shiny, new Vector2(90 * CompanionScale)); ImGui.TextUnformatted(EvolutionLabel(route.TargetSpecies));
+                ImGui.TableNextColumn(); DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(90 * CompanionScale), pokemon.Gender); ImGui.TextUnformatted(pokemon.DisplaySpecies);
+                ImGui.TableNextColumn(); DrawPokemonImage(route.TargetAppearance.Length > 0 ? route.TargetAppearance : route.TargetSpecies, pokemon.Shiny, new Vector2(90 * CompanionScale), pokemon.Gender); ImGui.TextUnformatted(EvolutionLabel(route.TargetSpecies));
                 ImGui.EndTable();
             }
             ImGui.TextWrapped(route.Requirement);

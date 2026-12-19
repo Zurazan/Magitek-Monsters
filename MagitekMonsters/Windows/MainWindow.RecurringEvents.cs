@@ -11,7 +11,7 @@ public sealed partial class MainWindow
 {
     private RecurringEventScheduleDto? recurringSchedule;
     private DateTimeOffset eventLoadedAt;
-    private DateTimeOffset nextEventRefresh;
+    private DateTimeOffset nextEventRefresh, eventRetryAfter;
     private int eventPage;
     private readonly ConcurrentDictionary<string, string> eventRequests = new();
 
@@ -27,26 +27,31 @@ public sealed partial class MainWindow
             {
                 if (nextEventRefresh == retryAt) ApplyRecurringEvents(schedule);
             };
-        }, () => { }, sharedBackoff: false, deferLiveUpdates: false);
+        }, () => { }, until =>
+        {
+            eventRetryAfter = until;
+            ExtendRetry(ref nextEventRefresh, until);
+        }, deferLiveUpdates: false);
     }
-
-    private async Task RefreshRecurringEvents() =>
-        ApplyRecurringEvents(await InSession(plugin.Api.GetRecurringEvents()));
 
     private void ApplyRecurringEvents(RecurringEventScheduleDto schedule)
     {
         if (!plugin.Api.Catalogs.TryApply([schedule], () =>
         {
             recurringSchedule = schedule; eventLoadedAt = DateTimeOffset.UtcNow; nextEventRefresh = eventLoadedAt.AddMinutes(1);
+            eventRetryAfter = default;
         })) { RetryCatalogs(); nextEventRefresh = DateTimeOffset.UtcNow.AddSeconds(5); }
     }
 
     private static bool EventIsLive(RecurringEventScheduleDto schedule, RecurringEventDto entry, DateTimeOffset now) =>
         schedule.Active?.OccurrenceId == entry.OccurrenceId && now >= entry.StartsAt && now < entry.EndsAt;
 
-    private EncounterDto? SavedEventEncounter(DateTimeOffset now) =>
-        trainer?.ActiveEncounter is { Status: "active" } encounter && IsEventEncounter(encounter)
-            && (!DateTimeOffset.TryParse(encounter.ExpiresAt, out var expires) || expires > now) ? encounter : null;
+    private EncounterDto? SavedEventEncounter(DateTimeOffset now)
+    {
+        if (trainer?.ActiveEncounter is not { Status: "active" } encounter || !IsEventEncounter(encounter)) return null;
+        if (battle?.Id == encounter.Id) return InCaptureBattle(encounter) ? encounter : null;
+        return DateTimeOffset.TryParse(encounter.ExpiresAt, out var expires) && expires <= now ? null : encounter;
+    }
 
     private string? EventEntryRestriction(RecurringEventScheduleDto schedule, RecurringEventDto entry, DateTimeOffset now)
     {
@@ -73,9 +78,11 @@ public sealed partial class MainWindow
     {
         if (entry.Mode == "sanctuary")
         {
-            battle = await InSession(plugin.Api.StartEventSanctuary(entry.BossId, entry.OccurrenceId, partyIds));
+            ApplyBattleResponse(await InSession(plugin.Api.StartEventSanctuary(entry.BossId, entry.OccurrenceId, partyIds)));
+            if (battle is null) return;
             eventBattleId = battle.Id;
             nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(1);
+            SetStatus("Battle started. Preparing the field...");
         }
         else
         {
@@ -86,11 +93,11 @@ public sealed partial class MainWindow
             if (found.Status == "active")
             {
                 trainer!.ActiveEncounter = found;
-                await InSession(ResumeWildBattle(found.Id, true));
+                await InSession(OpenEncounter(found, true));
                 mainSection = 0;
             }
         }
-        trainer = await InSession(plugin.Api.GetMe());
-        await InSession(RefreshRecurringEvents());
+        refreshState.Trainer();
+        nextEventRefresh = eventRetryAfter;
     }
 }

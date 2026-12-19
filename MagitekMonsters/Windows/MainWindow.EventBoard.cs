@@ -9,8 +9,33 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private const int EventFormsPageSize = 6;
     private string? selectedEvent;
     private string? selectedEventForm;
+    private RecurringEventScheduleDto? eventRotationSource;
+    private RecurringEventDto[] eventRotation = [];
+    private DateTimeOffset eventRotationUntil;
+
+    private RecurringEventDto[] GetEventRotation(RecurringEventScheduleDto schedule, DateTimeOffset now)
+    {
+        if (ReferenceEquals(schedule, eventRotationSource) && now < eventRotationUntil) return eventRotation;
+        return BuildEventRotation(schedule, now);
+    }
+
+    private RecurringEventDto[] BuildEventRotation(RecurringEventScheduleDto schedule, DateTimeOffset now)
+    {
+        var active = schedule.Active is { } live && EventIsLive(schedule, live, now) ? live : null;
+        var upcoming = schedule.Upcoming.Where(entry => entry.StartsAt > now && entry.OccurrenceId != active?.OccurrenceId)
+            .OrderBy(entry => entry.StartsAt);
+        eventRotation = active is null ? upcoming.ToArray() : upcoming.Prepend(active).ToArray();
+        eventRotationUntil = active?.EndsAt ?? DateTimeOffset.MaxValue;
+        if (schedule.Active is { } future && future.StartsAt > now) eventRotationUntil = future.StartsAt;
+        var firstUpcoming = active is null ? 0 : 1;
+        if (eventRotation.Length > firstUpcoming && eventRotation[firstUpcoming].StartsAt < eventRotationUntil)
+            eventRotationUntil = eventRotation[firstUpcoming].StartsAt;
+        eventRotationSource = schedule;
+        return eventRotation;
+    }
 
     private void DrawRecurringEvents()
     {
@@ -35,17 +60,30 @@ public sealed partial class MainWindow
         }
 
         var active = schedule.Active is { } live && EventIsLive(schedule, live, now) ? live : null;
-        var upcoming = schedule.Upcoming.Where(entry => entry.StartsAt > now && entry.OccurrenceId != active?.OccurrenceId)
-            .OrderBy(entry => entry.StartsAt);
-        var rotation = active is null ? upcoming.ToArray() : upcoming.Prepend(active).ToArray();
+        var rotation = GetEventRotation(schedule, now);
         if (active is null) EventText("No event is accepting new entries.", CompanionMuted);
+
+        if (TakePokedexSource("event") is { } source)
+        {
+            if (rotation.FirstOrDefault(entry => entry.Id == source.Id) is { } target)
+            {
+                SelectEvent(target);
+                var index = target.Species.FindIndex(species => species == source.Form);
+                if (index >= 0)
+                {
+                    selectedEventForm = target.Species[index];
+                    eventPage = index / EventFormsPageSize;
+                }
+            }
+            else status = $"{source.Label} is unavailable in the current rotation.";
+        }
 
         if (rotation.Length > 0)
         {
             if (!rotation.Any(entry => entry.OccurrenceId == selectedEvent)) SelectEvent(rotation[0]);
             DrawEventRotation(rotation, active);
-            var entry = rotation.First(entry => entry.OccurrenceId == selectedEvent);
-            DrawFeaturedEvent(schedule, entry, now);
+            foreach (var entry in rotation)
+                if (entry.OccurrenceId == selectedEvent) { DrawFeaturedEvent(schedule, entry, now); break; }
         }
         if (ImGui.CollapsingHeader("Event rules"))
         {
@@ -120,17 +158,19 @@ public sealed partial class MainWindow
         if (entry.Species.Count == 0) return;
         var registered = entry.Species.Count(IsFormRegistered);
         EventText($"FEATURED FORMS / {registered:N0} of {entry.Species.Count:N0} registered", CompanionAccent);
-        const int pageSize = 6;
+        const int pageSize = EventFormsPageSize;
         eventPage = Math.Clamp(eventPage, 0, (entry.Species.Count - 1) / pageSize);
-        var listed = entry.Species.Skip(eventPage * pageSize).Take(pageSize).ToArray();
-        if (!listed.Contains(selectedEventForm)) selectedEventForm = listed[0];
+        var offset = eventPage * pageSize;
+        var count = Math.Min(pageSize, entry.Species.Count - offset);
+        if (selectedEventForm is null || entry.Species.IndexOf(selectedEventForm, offset, count) < 0) selectedEventForm = entry.Species[offset];
         var scale = CompanionScale;
         var width = ImGui.GetContentRegionAvail().X;
         var columns = width >= 520 * scale ? 3 : width >= 265 * scale ? 2 : 1;
-        if (ImGui.BeginTable("EventForms", Math.Min(columns, listed.Length), ImGuiTableFlags.SizingStretchSame))
+        if (ImGui.BeginTable("EventForms", Math.Min(columns, count), ImGuiTableFlags.SizingStretchSame))
         {
-            foreach (var species in listed)
+            for (var index = offset; index < offset + count; index++)
             {
+                var species = entry.Species[index];
                 ImGui.TableNextColumn();
                 if (DrawEventForm(species)) selectedEventForm = species;
             }
@@ -169,8 +209,7 @@ public sealed partial class MainWindow
         EventText(name, ImGui.GetStyle().Colors[(int)ImGuiCol.Text], nameWidth);
         ImGui.SetCursorScreenPos(min + new Vector2(pad, pad + header + gap));
         var types = SpeciesDisplayCatalog.Get(species)?.Types ?? [];
-        var typeWidth = (content - Math.Max(0, types.Length - 1) * 5 * scale) / Math.Max(1, types.Length);
-        DrawStarterTypeBadges(types, Math.Max(1, Math.Min(60 * scale, typeWidth)), scale);
+        DrawTypeBadges(types, content);
         ImGui.SetCursorScreenPos(min + new Vector2(pad, pad + header + badgeHeight + 2 * gap));
         EventText(status, registered ? PokemonGreen : CompanionMuted, content);
         ImGui.SetCursorScreenPos(after);
@@ -234,7 +273,8 @@ public sealed partial class MainWindow
             ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(new Vector4(.14f, .22f, .18f, 1)));
             EventText("Saved capture battle", PokemonGreen);
             var name = EventFormName(encounter.Pokemon.DisplaySpecies);
-            var expiration = DateTimeOffset.TryParse(encounter.ExpiresAt, out var expires) ? $" / Expires {expires.ToLocalTime():HH:mm}" : "";
+            var expiration = !InCaptureBattle(encounter) && DateTimeOffset.TryParse(encounter.ExpiresAt, out var expires)
+                ? $" / Expires {expires.ToLocalTime():HH:mm}" : "";
             EventText($"{name} / Lv. {encounter.Pokemon.Level}{expiration}", CompanionMuted);
             if (wide) ImGui.TableNextColumn();
             ImGui.BeginDisabled(busy);

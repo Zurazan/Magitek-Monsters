@@ -23,6 +23,7 @@ public sealed class TrainerProfileDto
 
 public sealed class TrainerProfilePartnerDto
 {
+    public string Gender { get; set; } = "";
     public string Species { get; set; } = string.Empty;
     public string Form { get; set; } = string.Empty;
     public string Nickname { get; set; } = string.Empty;

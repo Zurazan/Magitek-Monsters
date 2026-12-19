@@ -85,7 +85,7 @@ public sealed partial class MainWindow
             {
                 var width = ImGui.GetContentRegionAvail().X;
                 var image = new Vector2(Math.Clamp(width, 1, 72 * CompanionScale));
-                DrawIcon(pokemon.Appearance, pokemon.Shiny, ImGui.GetCursorScreenPos() + new Vector2((width - image.X) / 2, 0), image);
+                DrawIcon(pokemon, ImGui.GetCursorScreenPos() + new Vector2((width - image.X) / 2, 0), image);
                 ImGui.Dummy(image);
             }
             ImGui.TextWrapped(source.Name);

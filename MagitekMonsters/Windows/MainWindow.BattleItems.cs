@@ -15,31 +15,60 @@ public sealed partial class MainWindow
     private int battleBallPage;
 
     private void DrawCompactTrayCombatant(BattleCombatantDto? pokemon, bool ours, bool wild, bool captured, string role, float width, int actor,
-        IReadOnlyList<BattleHazardDto>? hazards, string side)
+        IReadOnlyList<BattleHazardDto>? hazards, string side, BattleTeamCountDto? team)
     {
-        var caught = pokemon is not null && (captured || IsSpeciesRegistered(pokemon.Species));
-        DrawBattleCardStatus(wild && !ours ? caught ? "CAUGHT" : "NOT CAUGHT" : role, width,
-            wild && !ours ? caught ? PokemonGreen : PokemonYellow : CompanionAccent, hazards, side);
+        var marker = 0f;
+        if (wild && pokemon is not null)
+        {
+            var (caught, newForm) = BattleRegistration(pokemon.Species, captured);
+            DrawBattleBall(ImGui.GetCursorScreenPos(), new(16 * CompanionScale), caught, newForm);
+            marker = 16 * CompanionScale + ImGui.GetStyle().ItemSpacing.X;
+            ImGui.Dummy(new(16 * CompanionScale, ImGui.GetTextLineHeight()));
+            ImGui.SameLine();
+        }
+        var statusWidth = Math.Max(1, width - marker);
+        if (team is not null)
+        {
+            var teamWidth = Math.Min(OpponentTeamRowHeight * team.Total, statusWidth * .5f);
+            var teamOffset = new Vector2(statusWidth - teamWidth, (ImGui.GetTextLineHeight() - OpponentTeamRowHeight) / 2);
+            DrawOpponentTeamCount(team, ImGui.GetCursorScreenPos() + teamOffset, teamWidth);
+            statusWidth = Math.Max(1, statusWidth - teamWidth - 4 * CompanionScale);
+        }
+        DrawBattleCardStatus(wild ? "WILD" : role, statusWidth, CompanionAccent, hazards, side);
         if (pokemon is null) { DrawClippedText("Waiting...", width, CompanionMuted); return; }
-        var hp = BattleBag.Health(pokemon.Condition);
+        var hp = AnimatedHealth(actor, BattleBag.Health(pokemon.Condition));
         var origin = ImGui.GetCursorScreenPos();
         var art = Math.Min(34 * CompanionScale, ImGui.GetContentRegionAvail().Y - 2 * CompanionScale);
         if (width > 145 * CompanionScale && art > 0)
         {
-            DrawBattleMoveSprite(actor, pokemon.Species, pokemon.Name, pokemon.Shiny, new Vector2(art));
+            if (!pokemon.Fainted || HasFieldEffects)
+                DrawBattleMoveSprite(actor, pokemon.Species, pokemon.Name, pokemon.Shiny, new Vector2(art), ours, gender: pokemon.Gender);
             ImGui.SetCursorScreenPos(origin + new Vector2(art + 5 * CompanionScale, 0));
         }
         else MarkMoveEffectActor(actor, origin + new Vector2(width / 2, ImGui.GetTextLineHeight()), Math.Max(20 * CompanionScale, art));
         var textWidth = width - (ImGui.GetCursorScreenPos().X - origin.X);
         var textX = ImGui.GetCursorScreenPos().X;
-        DrawClippedGenderedPokemonText(pokemon.Name, pokemon.Gender, textWidth, Vector4.One, $" / Lv. {pokemon.Level}");
-        ImGui.SetCursorScreenPos(new(textX, origin.Y + ImGui.GetTextLineHeight() + 2 * CompanionScale));
+        var formWidth = DrawBattleFormIcon(BattleFormIcon(pokemon.Species), new(textX, origin.Y), textWidth);
+        ImGui.SetCursorScreenPos(new(textX + formWidth, origin.Y));
+        DrawClippedGenderedPokemonText(pokemon.Name, pokemon.Gender, textWidth - formWidth, Vector4.One, $" / Lv. {pokemon.Level}");
+        var hpPos = new Vector2(textX, origin.Y + ImGui.GetTextLineHeight() + 2 * CompanionScale);
+        ImGui.SetCursorScreenPos(hpPos);
         var stages = pokemon.Fainted ? null : pokemon.StatStages;
         var gap = ImGui.GetStyle().ItemSpacing.X;
+        var hpLabel = hp.Label;
+        if (!hp.Fainted && hp.Status.Length > 0)
+        {
+            var plain = (hp with { Status = "" }).Label;
+            var badgeWidth = Math.Min(30 * CompanionScale, textWidth - ImGui.CalcTextSize(plain).X - gap);
+            if (DrawAilment(hp.Status, hpPos + new Vector2(textWidth - badgeWidth, 0), badgeWidth))
+            {
+                hpLabel = plain;
+                textWidth -= badgeWidth + gap;
+            }
+        }
         var showStages = stages is { Count: > 0 } && textWidth > ImGui.CalcTextSize("Stats").X * 2 + gap;
-        var hpWidth = showStages ? Math.Min(ImGui.CalcTextSize(hp.Label).X, textWidth * .55f) : textWidth;
-        DrawClippedText(hp.Label, hpWidth, CompanionMuted);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{pokemon.Species}\n{string.Join(" / ", SpeciesDisplayCatalog.Get(pokemon.Species)?.Types ?? [])}\n{hp.Label}");
+        var hpWidth = showStages ? Math.Min(ImGui.CalcTextSize(hpLabel).X, textWidth * .55f) : textWidth;
+        DrawClippedText(hpLabel, hpWidth, CompanionMuted);
         if (showStages)
         {
             ImGui.SameLine();
@@ -106,10 +135,13 @@ public sealed partial class MainWindow
             var index = battleItemPage * pageSize + slot;
             if (index >= items.Count) break;
             var item = items[index];
+            var quantity = $"x{InventoryCount(item.Id):N0}";
+            var summary = wide ? BattleBag.Summary(item) : null;
             ImGui.SetCursorScreenPos(new(start.X + (wide ? 0 : slot * (itemWidth + gap)), bodyTop + (wide ? slot * (itemHeight + gap) : 0)));
-            if (DrawBattleTrayCard("medicine-" + item.Id, item.Name, $"x{InventoryCount(item.Id):N0}" + (wide ? " / " + BattleBag.Summary(item) : ""), itemWidth, itemHeight,
-                item.Id == battleMedicineId, "", $"{item.Name} x{InventoryCount(item.Id):N0}\n{BattleBag.Summary(item)}\n{item.Description}", item.Id))
+            if (DrawBattleTrayCard("medicine-" + item.Id, item.Name, summary is null ? quantity : $"{quantity} / {summary}", itemWidth, itemHeight,
+                item.Id == battleMedicineId, "", out var hovered, item.Id))
             { battleMedicineId = item.Id; battleMedicineMove = 0; }
+            if (hovered) ImGui.SetTooltip($"{item.Name} {quantity}\n{summary ?? BattleBag.Summary(item)}\n{item.Description}");
         }
         selected = items.First(item => item.Id == battleMedicineId);
         var firstValid = party.FindIndex(pokemon => CanUseBattleItem(selected, pokemon));
@@ -126,11 +158,14 @@ public sealed partial class MainWindow
             var reason = BattleBag.Reason(selected, pokemon);
             var name = CleanIdent(pokemon.Ident);
             var species = pokemon.Details.Split(',')[0];
+            var health = hp.Label;
             ImGui.SetCursorScreenPos(new(targetX + slot % columns * (targetWidth + gap), targetY + slot / columns * (targetHeight + gap)));
-            if (DrawBattleTrayCard("medicine-target-" + slot, name, hp.Label, targetWidth, targetHeight,
-                battleMedicineTarget == slot, reason, $"{name}\n{hp.Label}\n{(reason.Length > 0 ? reason : BattleBag.Preview(selected, pokemon, BattleBag.MoveSlot(pokemon, battleMedicineMove)))}",
-                species, true, hp.Ratio, pokemon.Details.Split(',').Any(part => part.Trim() == "shiny"), pokemon.Active ? "ACTIVE" : "BENCH"))
+            if (DrawBattleTrayCard("medicine-target-" + slot, name, health, targetWidth, targetHeight,
+                battleMedicineTarget == slot, reason, out var hovered,
+                species, true, hp.Ratio, pokemon.Details.Split(',').Any(part => part.Trim() == "shiny"), pokemon.Active ? "ACTIVE" : "BENCH",
+                gender: GenderFromDetails(pokemon.Details)))
             { battleMedicineTarget = slot; battleMedicineMove = 0; }
+            if (hovered) ImGui.SetTooltip($"{name}\n{health}\n{(reason.Length > 0 ? reason : BattleBag.Preview(selected, pokemon, BattleBag.MoveSlot(pokemon, battleMedicineMove)))}");
         }
         if (wide)
         {
@@ -294,10 +329,14 @@ public sealed partial class MainWindow
         var quantity = $"x{InventoryCount(ball.Id):N0}";
         var odds = BallCatchOdds(effect);
         var label = odds ?? (effect is null ? "Select to inspect" : BallModifier(effect));
-        var tooltip = $"{ball.Name} {quantity}\n{(odds is not null && effect?.Guaranteed != true ? odds + " chance this throw" : label)}\n{ball.Description}\n{effect?.Detail}";
+        string Tooltip() => $"{ball.Name} {quantity}\n{(odds is not null && effect?.Guaranteed != true ? odds + " chance this throw" : label)}\n{ball.Description}\n{effect?.Detail}";
         if (!wide)
-            return DrawBattleTrayCard("ball-" + ball.Id, ball.Name, odds is null ? quantity : $"{odds} / {quantity}", width, height,
-                selected, "", tooltip, ball.Id, accent: PokemonOrange);
+        {
+            var compactClicked = DrawBattleTrayCard("ball-" + ball.Id, ball.Name, odds is null ? quantity : $"{odds} / {quantity}", width, height,
+                selected, "", out var compactHovered, ball.Id, accent: PokemonOrange);
+            if (compactHovered) ImGui.SetTooltip(Tooltip());
+            return compactClicked;
+        }
         var scale = CompanionScale; var line = ImGui.GetTextLineHeight();
         var min = ImGui.GetCursorScreenPos(); var max = min + new Vector2(width, height);
         var clicked = ImGui.InvisibleButton("##Ball-" + ball.Id, new Vector2(width, height));
@@ -317,7 +356,7 @@ public sealed partial class MainWindow
         DrawClippedText(label, width - 14 * scale,
             effect?.BonusActive == true || effect?.Guaranteed == true ? PokemonGreen : CompanionMuted);
         draw.PopClipRect(); ImGui.SetCursorScreenPos(after);
-        if (hovered) { ImGui.SetMouseCursor(ImGuiMouseCursor.Hand); ImGui.SetTooltip(tooltip); }
+        if (hovered) { ImGui.SetMouseCursor(ImGuiMouseCursor.Hand); ImGui.SetTooltip(Tooltip()); }
         return clicked;
     }
 
@@ -366,14 +405,14 @@ public sealed partial class MainWindow
     }
 
     private bool DrawBattleTrayCard(string id, string name, string detail, float width, float height, bool selected,
-        string reason, string tooltip, string icon, bool pokemon = false, float? hp = null, bool shiny = false, string tag = "", Vector4? accent = null)
+        string reason, out bool hovered, string icon, bool pokemon = false, float? hp = null, bool shiny = false, string tag = "", Vector4? accent = null, string? gender = null)
     {
         var scale = CompanionScale; var line = ImGui.GetTextLineHeight();
         height = Math.Min(height, Math.Max(76 * scale, line * 3 + 16 * scale));
         var min = ImGui.GetCursorScreenPos(); var max = min + new Vector2(Math.Max(1, width), Math.Max(1, height));
         ImGui.BeginDisabled(reason.Length > 0);
         var clicked = ImGui.InvisibleButton("##" + id, max - min);
-        var hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
+        hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
         var after = ImGui.GetCursorScreenPos();
         var color = selected || hovered ? accent ?? CompanionAccent : CompanionMuted with { W = .35f };
         var draw = ImGui.GetWindowDrawList();
@@ -384,7 +423,8 @@ public sealed partial class MainWindow
         if (art > 0)
         {
             ImGui.SetCursorScreenPos(min + new Vector2(4 * scale));
-            if (pokemon) DrawPokemonIcon(icon, shiny, new Vector2(art)); else DrawItemImage(icon, new Vector2(art));
+            if (pokemon) DrawPokemonIcon(icon, shiny, new Vector2(art), gender, hp <= 0);
+            else DrawItemImage(icon, new Vector2(art));
         }
         var x = min.X + 6 * scale + (art > 0 ? art + 3 * scale : 0);
         var textWidth = Math.Max(1, max.X - x - 5 * scale);
@@ -417,7 +457,7 @@ public sealed partial class MainWindow
         draw.PopClipRect();
         ImGui.SetCursorScreenPos(after);
         ImGui.EndDisabled();
-        if (hovered) { ImGui.SetMouseCursor(reason.Length == 0 ? ImGuiMouseCursor.Hand : ImGuiMouseCursor.NotAllowed); ImGui.SetTooltip(tooltip); }
+        if (hovered) ImGui.SetMouseCursor(reason.Length == 0 ? ImGuiMouseCursor.Hand : ImGuiMouseCursor.NotAllowed);
         return clicked;
     }
 }

@@ -9,7 +9,6 @@
   <ItemGroup>
     <Compile Include="../../MagitekMonsters/Services/AssetCatalogSnapshot.cs" Link="AssetCatalogSnapshot.cs" />
     <Compile Include="../../MagitekMonsters/Services/SpriteNames.cs" Link="SpriteNames.cs" />
-    <Compile Include="../../MagitekMonsters/Services/PokemonSpriteSource.cs" Link="PokemonSpriteSource.cs" />
     <Compile Include="../../MagitekMonsters/Services/SpriteGeometry.cs" Link="SpriteGeometry.cs" />
   </ItemGroup>
 </Project>

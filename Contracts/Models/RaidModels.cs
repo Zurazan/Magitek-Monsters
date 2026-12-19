@@ -8,6 +8,7 @@ public sealed class CoopRaidProgressDto
     public int Wins { get; set; }
     public int Losses { get; set; }
     public int BestStars { get; set; }
+    public Dictionary<string, int> WinsByStars { get; set; } = new();
 }
 public sealed class RaidDenDto
 {
@@ -50,6 +51,7 @@ public sealed class RaidPlayerDto
     public string Species { get; set; } = "";
     public int Level { get; set; }
     public bool Shiny { get; set; }
+    public string Gender { get; set; } = "";
     public bool Ready { get; set; }
     public bool Host { get; set; }
     public bool Active { get; set; }
@@ -95,6 +97,7 @@ public sealed class RaidActorDto
     public bool Submitted { get; set; }
     public int Cheers { get; set; }
     public bool CanCheer { get; set; }
+    public bool Commanding { get; set; }
     public bool CanMega { get; set; }
     public bool CanTera { get; set; }
     public bool CanUltra { get; set; }
@@ -148,6 +151,7 @@ public sealed class RaidRoomDto
     public bool Paused { get; set; }
     public RaidSnapshotDto? Snapshot { get; set; }
     public double SecondsRemaining { get; set; }
+    public DateTimeOffset? NextActionAt { get; set; }
     public DateTimeOffset ServerTime { get; set; }
     public bool RewardClaimed { get; set; }
     public bool RepeatReward { get; set; }

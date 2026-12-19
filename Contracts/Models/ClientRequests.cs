@@ -18,7 +18,9 @@ public sealed record EmptyRequest : IClientRequest
     public static readonly EmptyRequest Instance = new();
 }
 public sealed record LoginPollRequest(string? LoginId) : IClientRequest;
-public sealed record TrainerCardSaveRequest(TrainerCardPreferences Card, bool OnlyIfMissing = false) : IClientRequest;
+public sealed record TrainerCardSaveRequest(TrainerCardPreferences Card, bool OnlyIfMissing = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TrainerCardPreferences? Baseline = null) : IClientRequest;
+public sealed record DiscordLinkRequest(string Action, string RequestId, string? DiscordId = null) : IClientRequest;
 public sealed record TrainerVanityRequest([property: JsonRequired] string? Code) : IClientRequest;
 public sealed record SpeciesRequest(string Species) : IClientRequest;
 public sealed record PrizePurchaseRequest(string Species,
@@ -36,7 +38,9 @@ public sealed record LegendaryPermitRequest(string RequestId, string BossId) : I
 public sealed record ParadoxEncounterRequest(string PermitId) : IClientRequest;
 public sealed record EventEncounterRequest(string OccurrenceId, string Species, string RequestId) : IClientRequest;
 public sealed record WildSearchRequest(uint TerritoryId, string TerritoryName, string EnglishName, string RegionName, string ZoneName,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetSpecies = null) : IClientRequest;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetSpecies = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Weather = null) : IClientRequest;
+public sealed record WildOfferRequest(Guid OfferId, uint TerritoryId, bool Ignore) : IClientRequest;
 public sealed record WildBattleRequest(string EncounterId) : IClientRequest;
 public sealed record BattleChoiceRequest(string Choice,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Revision = null) : IClientRequest
@@ -58,7 +62,9 @@ public sealed record StorageMoveRequest(string PokemonId, string Destination,
 public sealed record StorageBoxRequest(string PokemonId, int BoxNumber) : IClientRequest;
 public sealed record PokemonCollectionRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Nickname = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Favorite = null) : IClientRequest;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Favorite = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BallId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedBallId = null) : IClientRequest;
 public sealed record SavedTeamRequest(string Id, string Name, IReadOnlyList<string> PokemonIds) : IClientRequest;
 public sealed record BoxNameRequest(string Name) : IClientRequest;
 public sealed record BoxSortLockRequest([property: JsonRequired] bool Locked) : IClientRequest;
@@ -97,7 +103,8 @@ public sealed record EvTrainingRequest(string PokemonId, Dictionary<string, int>
 public sealed record TrainingItemRequest(string PokemonId, string ItemId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Quantity = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Stat = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TeraType = null) : IClientRequest;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TeraType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TargetIv = null) : IClientRequest;
 public sealed record TeachMoveRequest(string PokemonId, string ItemId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ForgetMove = null) : IClientRequest;
 public sealed record RelearnMoveRequest(string PokemonId, string Move,
@@ -142,4 +149,4 @@ public sealed record RaidTurnChoice(
 public sealed record RaidChooseRequest(string RoundId, string RequestId, RaidTurnChoice Choice) : IClientRequest;
 public sealed record RaidCatchRequest(string RequestId, string? BallId) : IClientRequest;
 public sealed record RequestReceipt(string RequestId) : IClientRequest;
-public sealed record ConfirmationRequest(bool Confirmed) : IClientRequest;
+public sealed record RaidLeaveRequest(bool Confirmed, string ExpectedStatus) : IClientRequest;

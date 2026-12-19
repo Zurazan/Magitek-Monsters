@@ -14,16 +14,16 @@ public sealed class AssetCatalog
     private readonly bool useBinarySnapshot;
     private readonly Dictionary<string, string> itemPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> aliases = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<(string Species, bool Shiny), string> pokemonPaths = [];
-    private readonly Dictionary<(string Species, bool Shiny), string> animationIds = [];
+    private readonly Dictionary<(string Species, bool Shiny, bool Female), string> pokemonPaths = [];
     private readonly Dictionary<string, string> typePaths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> effectPaths = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> teraTypePaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (SpriteRegion Region, int Width, int Height)> spriteRegions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<(string Species, bool Shiny), PokemonAsset> pokemonLookups = new();
+    private readonly ConcurrentDictionary<(string Species, bool Shiny, bool Female), PokemonAsset> pokemonLookups = new();
+    private readonly ConcurrentDictionary<(string Front, bool Shiny), string> pokemonBacks = new();
     private readonly ConcurrentDictionary<string, string> itemLookups = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> achievementPaths = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> achievementLookups = new(StringComparer.Ordinal);
-    private sealed record PokemonAsset(string Path, bool Exact, string? Animation, string? SpriteId);
+    private sealed record PokemonAsset(string Path, bool Exact);
 
     public AssetCatalog(string assemblyDirectory) : this(assemblyDirectory, useBinarySnapshot: true) { }
 
@@ -33,60 +33,45 @@ public sealed class AssetCatalog
         graphicsRoot = Path.GetFullPath(Path.Combine(assemblyDirectory, "Graphics"));
         pokemonRoot = Path.Combine(graphicsRoot, "pokemon") + Path.DirectorySeparatorChar;
         IsAvailable = Directory.Exists(graphicsRoot);
-        var effects = Path.Combine(graphicsRoot, "effects");
-        if (Directory.Exists(effects))
-            foreach (var file in Directory.EnumerateFiles(effects, "*.png")) effectPaths[Path.GetFileName(file)] = file;
         foreach (var folder in new[] { "badges", "ribbons" })
         {
             var directory = Path.Combine(graphicsRoot, folder);
             if (Directory.Exists(directory))
                 foreach (var file in Directory.EnumerateFiles(directory, "*.png")) achievementPaths[folder + "/" + Path.GetFileName(file)] = file;
         }
-        string[] types = ["Normal", "Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost", "Steel", "Fire", "Water", "Grass", "Electric", "Psychic", "Ice", "Dragon", "Dark", "Fairy"];
-        for (var index = 0; index < types.Length; index++)
-        {
-            var file = Path.Combine(graphicsRoot, "types", "generation-viii", "brilliant-diamond-shining-pearl", $"{index + 1}.png");
-            if (File.Exists(file)) typePaths[types[index]] = file;
-        }
+        var types = Path.Combine(graphicsRoot, "types", "emerald");
+        IndexBadges(types, typePaths);
+        IndexBadges(Path.Combine(types, "tera"), teraTypePaths);
         var items = Path.Combine(graphicsRoot, "items");
         if (Directory.Exists(items))
-            foreach (var file in Directory.EnumerateFiles(items, "*.png", SearchOption.AllDirectories)
-                .OrderByDescending(file => Priority(Path.GetRelativePath(items, file))).ThenBy(file => file, StringComparer.Ordinal))
+            foreach (var file in Directory.EnumerateFiles(items, "*-z--bag.png"))
                 itemPaths.TryAdd(SpriteNames.Normalize(Path.GetFileNameWithoutExtension(file)), file);
-        var knownPokemonFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var shiny in new[] { false, true })
-        {
-            var folder = Path.Combine(graphicsRoot, "pokemon", shiny ? "shiny" : "");
-            if (!Directory.Exists(folder)) continue;
-            foreach (var file in Directory.EnumerateFiles(folder, "*.png", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
-            {
-                knownPokemonFiles.Add(file);
-                pokemonPaths.TryAdd((SpriteNames.Normalize(Path.GetFileNameWithoutExtension(file)), shiny), file);
-            }
-        }
         var manifest = Path.Combine(graphicsRoot, "asset-manifest.json");
         if (!File.Exists(manifest)) return;
         var metadata = LoadMetadata(manifest);
-        ModernSprites = metadata.ModernSprites; aliases = metadata.Aliases; animationIds = metadata.Animations;
+        HasBattleBacks = metadata.Pokemon.Values.Any(path => path.StartsWith("pokemon/front/", StringComparison.Ordinal));
+        aliases = metadata.Aliases;
+        var folders = new Dictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in metadata.Pokemon)
         {
             var file = AssetPath(entry.Value);
-            if (knownPokemonFiles.TryGetValue(file, out var known)) pokemonPaths[entry.Key] = known;
-            else if (File.Exists(file)) pokemonPaths[entry.Key] = file;
-            else pokemonPaths.Remove(entry.Key);
+            var folder = Path.GetDirectoryName(file)!;
+            if (!folders.TryGetValue(folder, out var files))
+            {
+                try { files = new(Directory.EnumerateFiles(folder, "*.png"), StringComparer.OrdinalIgnoreCase); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { files = null; }
+                folders.Add(folder, files);
+            }
+            if (files?.Contains(file) ?? File.Exists(file)) pokemonPaths[entry.Key] = file;
         }
         foreach (var entry in metadata.Regions)
         {
             var file = AssetPath(entry.Key);
-            if (knownPokemonFiles.TryGetValue(file, out var known)) file = known;
             spriteRegions[file] = (entry.Value.Region, entry.Value.Width, entry.Value.Height);
         }
-        var overrides = Path.Combine(graphicsRoot, "overrides", "items");
-        if (Directory.Exists(overrides))
-            foreach (var file in Directory.EnumerateFiles(overrides, "*.png")) itemPaths[SpriteNames.Normalize(Path.GetFileNameWithoutExtension(file))] = file;
     }
     public bool IsAvailable { get; }
-    public bool ModernSprites { get; }
+    public bool HasBattleBacks { get; }
     public bool UsesBinarySnapshot { get; private set; }
     private AssetCatalogSnapshot LoadMetadata(string manifest)
     {
@@ -105,11 +90,17 @@ public sealed class AssetCatalog
         }
         return AssetCatalogSnapshot.FromManifest(manifest);
     }
-    public string? PokemonAnimationId(string species, bool shiny) => Pokemon(species, shiny).Animation;
     public bool HasItem(string itemId) => ResolveItem(itemId) is not null;
     public string Item(string itemId) => ResolveItem(itemId) ?? string.Empty;
-    public string TypeBadge(string type) => typePaths.GetValueOrDefault(type, string.Empty);
-    internal IEnumerable<KeyValuePair<string, string>> MoveEffects => effectPaths;
+    private static void IndexBadges(string directory, Dictionary<string, string> badges)
+    {
+        if (!Directory.Exists(directory)) return;
+        foreach (var file in Directory.EnumerateFiles(directory, "*.png"))
+            badges[Path.GetFileNameWithoutExtension(file)] = file;
+    }
+
+    public string TypeBadge(string type, bool tera = false) =>
+        (tera ? teraTypePaths : typePaths).GetValueOrDefault(type, string.Empty);
     public string Achievement(string id)
     {
         if (achievementLookups.TryGetValue(id, out var cached)) return cached;
@@ -119,25 +110,45 @@ public sealed class AssetCatalog
         if (achievementLookups.Count < 512) achievementLookups.TryAdd(id, path);
         return path;
     }
-    public string PokemonFront(string species, bool shiny) => Pokemon(species, shiny).Path;
-    private PokemonAsset Pokemon(string species, bool shiny)
+    public string PokemonFront(string species, bool shiny, string? gender = null) => Pokemon(species, shiny, gender == "F").Path;
+    public string? PokemonBack(string species, bool shiny, string? gender = null)
     {
-        if (pokemonLookups.TryGetValue((species, shiny), out var cached)) return cached;
+        if (!HasBattleBacks) return null;
+        var front = Pokemon(species, shiny, gender == "F").Path;
+        if (front.Length == 0) return null;
+        var key = (front, shiny);
+        if (!pokemonBacks.TryGetValue(key, out var back))
+        {
+            var candidate = Path.Combine(pokemonRoot, "back", shiny ? "shiny" : "", Path.GetFileName(front));
+            back = File.Exists(candidate) ? candidate : string.Empty;
+            if (pokemonBacks.Count < 4096) pokemonBacks.TryAdd(key, back);
+        }
+        return back.Length == 0 ? null : back;
+    }
+
+    private PokemonAsset Pokemon(string species, bool shiny, bool female = false)
+    {
+        if (pokemonLookups.TryGetValue((species, shiny, female), out var cached)) return cached;
         var key = SpriteNames.Normalize(species);
-        var exact = pokemonPaths.TryGetValue((key, shiny), out var file);
-        var spriteId = exact ? Path.GetFileNameWithoutExtension(file) : null;
+        var file = Lookup(key);
+        var exact = file is not null;
         if (!exact)
         {
             var separator = species.IndexOf('-');
-            if (separator <= 0 || !pokemonPaths.TryGetValue((SpriteNames.Normalize(species[..separator]), shiny), out file))
-                file = pokemonPaths.GetValueOrDefault(("UNKNOWN", shiny), string.Empty);
+            if (separator > 0) file = Lookup(SpriteNames.Normalize(species[..separator]));
+            file ??= Lookup("UNKNOWN") ?? string.Empty;
         }
-        var result = new PokemonAsset(file!, exact, animationIds.GetValueOrDefault((key, shiny)), spriteId);
-        if (pokemonLookups.Count < 4096) pokemonLookups.TryAdd((species, shiny), result);
+
+        string? Lookup(string id) => female && pokemonPaths.TryGetValue((id, shiny, true), out var variant)
+            ? variant : pokemonPaths.GetValueOrDefault((id, shiny, false));
+
+        var result = new PokemonAsset(file!, exact);
+        if (pokemonLookups.Count < 4096) pokemonLookups.TryAdd((species, shiny, female), result);
         return result;
     }
     public bool HasExactPokemon(string species, bool shiny) => Pokemon(species, shiny).Exact;
-    public string? PokemonSpriteId(string species) => Pokemon(species, false).SpriteId;
+    public int PokemonPortraitRows(string path) => HasBattleBacks && spriteRegions.TryGetValue(path, out var saved)
+        ? saved.Region.Y + saved.Region.Height : int.MaxValue;
     public SpriteRegion PokemonRegion(string path, int width, int height) => spriteRegions.TryGetValue(path, out var saved)
         && saved.Width == width && saved.Height == height ? saved.Region : new(0, 0, width, height);
     private string? ResolveItem(string id)
@@ -156,11 +167,5 @@ public sealed class AssetCatalog
             || !relative.StartsWith("pokemon/", StringComparison.Ordinal) || !file.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Invalid sprite path.");
         return file;
-    }
-    private static int Priority(string relative)
-    {
-        var folder = relative.Replace('\\', '/').Split('/');
-        if (folder.Length == 1) return 50;
-        return folder[0] switch { "gen9" => 90, "gen8" => 80, "gen5" => 40, "gen3" => 30, _ => 0 };
     }
 }

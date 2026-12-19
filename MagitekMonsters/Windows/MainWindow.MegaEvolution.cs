@@ -1,4 +1,3 @@
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Models;
@@ -10,21 +9,21 @@ public sealed partial class MainWindow
 {
     private void DrawMegaEvolutionGuide(PokemonDto pokemon)
     {
-        var routes = SpeciesDisplayCatalog.Megas(pokemon.DisplaySpecies).ToArray();
-        if (routes.Length == 0 || !ImGui.TreeNode($"Mega Evolution##MegaGuide{pokemon.Id}")) return;
+        var routes = SpeciesDisplayCatalog.Megas(pokemon.DisplaySpecies);
+        if (routes.Count == 0 || !ImGui.TreeNode($"Mega Evolution##MegaGuide{pokemon.Id}")) return;
         ImGui.TextWrapped("One Mega Evolution per battle. Choose it alongside a move; the form does not persist after battle.");
         foreach (var route in routes)
         {
             ImGui.PushID(route.Species);
             ImGui.Separator();
-            DrawPokemonIcon(route.Species, pokemon.Shiny, new Vector2(54, 54) * CompanionScale);
+            DrawPokemonImage(route.Species, pokemon.Shiny, new Vector2(54, 54) * CompanionScale, pokemon.Gender);
             if (ImGui.IsItemHovered() && !plugin.Assets.HasExactPokemon(route.Species, pokemon.Shiny))
                 ImGui.SetTooltip("Dedicated Mega artwork is unavailable. The base sprite is shown as a fallback.");
             ImGui.SameLine();
             ImGui.BeginGroup();
             ImGui.TextWrapped(route.Species);
             var types = SpeciesDisplayCatalog.Get(route.Species)?.Types ?? [];
-            DrawStarterTypeBadges(types, 60 * CompanionScale, CompanionScale);
+            DrawTypeBadges(types);
             ImGui.EndGroup();
             ImGui.TextWrapped(route.Requirement);
             var matches = SpeciesDisplayCatalog.MegaMatches(route, pokemon.DisplaySpecies, pokemon.Ability, pokemon.Moves);
@@ -41,7 +40,7 @@ public sealed partial class MainWindow
             }
             else
             {
-                var item = itemCatalog.FirstOrDefault(entry => entry.Id == route.ItemId);
+                var item = CatalogItem(route.ItemId);
                 ImGui.TextWrapped(item?.BpOnly == true ? $"Obtain {route.ItemName} from the Battle Frontier BP exchange."
                     : $"Obtain {route.ItemName} from Poké Mart.");
             }

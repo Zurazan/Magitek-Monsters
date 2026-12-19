@@ -1,18 +1,17 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface;
 
 namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private readonly record struct GenderMark(FontAwesomeIcon Icon, string Label, Vector4 Color);
+    private readonly record struct GenderMark(string Key, string Label);
 
     private static GenderMark? PokemonGenderMark(string? gender) => gender switch
     {
-        "M" => new(FontAwesomeIcon.Mars, "Male", new Vector4(.50f, .72f, 1, 1)),
-        "F" => new(FontAwesomeIcon.Venus, "Female", new Vector4(1, .58f, .72f, 1)),
+        "M" => new("gender/m", "Male"),
+        "F" => new("gender/f", "Female"),
         _ => null
     };
 
@@ -69,45 +68,13 @@ public sealed partial class MainWindow
             draw.AddText(new Vector2(suffixX, origin.Y), tint, suffix);
             draw.PopClipRect();
         }
-        if (ImGui.IsItemHovered())
-        {
-            if (ImGui.IsMouseHoveringRect(icon, icon + new Vector2(iconSize))) ImGui.SetTooltip(mark.Label);
-            else if (nameWidth > clippedNameWidth || suffixX + suffixWidth > origin.X + width) ImGui.SetTooltip(name + suffix);
-        }
+        if ((nameWidth > clippedNameWidth || suffixX + suffixWidth > origin.X + width) && ImGui.IsItemHovered())
+            ImGui.SetTooltip(name + suffix);
     }
 
-    private static void DrawPokemonGenderMark(GenderMark mark, Vector2 position, float size)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var color = ImGui.GetColorU32(mark.Color);
-        var font = Plugin.PluginInterface?.UiBuilder?.IconFontFixedWidthHandle;
-        if (font is { Available: true })
-        {
-            using (font.Push())
-            {
-                var glyph = mark.Icon.ToIconString();
-                var glyphSize = ImGui.CalcTextSize(glyph);
-                var scale = Math.Min(1, size / Math.Max(1, Math.Max(glyphSize.X, glyphSize.Y)));
-                var offset = (new Vector2(size) - glyphSize * scale) / 2;
-                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * scale, position + offset, color, glyph);
-            }
-            return;
-        }
+    private static void DrawPokemonGenderMark(GenderMark mark, Vector2 position, float size) =>
+        EmeraldUi.Draw(mark.Key, position, new Vector2(size), preferNative: true);
 
-        var stroke = Math.Max(1, size * .09f);
-        Vector2 Point(float x, float y) => position + new Vector2(x, y) * size;
-        if (mark.Icon == FontAwesomeIcon.Mars)
-        {
-            draw.AddCircle(Point(.39f, .61f), .23f * size, color, 0, stroke);
-            draw.AddLine(Point(.56f, .44f), Point(.83f, .17f), color, stroke);
-            draw.AddLine(Point(.57f, .17f), Point(.83f, .17f), color, stroke);
-            draw.AddLine(Point(.83f, .17f), Point(.83f, .43f), color, stroke);
-        }
-        else
-        {
-            draw.AddCircle(Point(.5f, .35f), .23f * size, color, 0, stroke);
-            draw.AddLine(Point(.5f, .58f), Point(.5f, .9f), color, stroke);
-            draw.AddLine(Point(.32f, .76f), Point(.68f, .76f), color, stroke);
-        }
-    }
+    private static string GenderFromDetails(string details) =>
+        details.Contains(", F", StringComparison.Ordinal) ? "F" : details.Contains(", M", StringComparison.Ordinal) ? "M" : "";
 }

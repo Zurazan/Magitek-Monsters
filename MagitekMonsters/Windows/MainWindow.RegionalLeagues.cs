@@ -18,11 +18,44 @@ public sealed partial class MainWindow
     private int regionalStage;
     private bool openRegionalLeagueTab;
 
+    private readonly record struct LeagueBoardSource(RegionalLeagueDto Region, RegionalCircuitDto Circuit, bool Rematch,
+        List<RegionalLeagueDto> Regions, List<OpponentDto> Opponents, HashSet<string> Clears);
+    private sealed record LeagueBoard(LeagueBoardSource Source, RegionalMilestoneDto[] Slots,
+        OpponentDto?[] Leaders, string?[] LeaderLocks, OpponentDto[] Stages, string? RunLock);
+    private LeagueBoard? leagueBoardCache;
+
+    private LeagueBoard GetLeagueBoard(RegionalLeagueDto region, RegionalCircuitDto circuit, bool rematch)
+    {
+        var clears = GetLeagueClears();
+        var source = new LeagueBoardSource(region, circuit, rematch, regionalLeagues, opponents, clears);
+        if (leagueBoardCache is { } cached && cached.Source == source) return cached;
+
+        var slots = RegionalLeaguePresentation.Milestones(region, circuit);
+        var runLock = RegionalLeaguePresentation.LeagueLock(region, circuit, clears, rematch, regionalLeagues, opponents, compact: true);
+        var stages = RegionalLeaguePresentation.Stages(opponents, circuit, rematch);
+        var leaders = new OpponentDto?[circuit.PreferredLeaderIds.Count];
+        var locks = new string?[leaders.Length];
+        for (var index = 0; index < leaders.Length; index++)
+        {
+            var id = circuit.PreferredLeaderIds[index];
+            var leader = PvePresentation.Find(opponents, rematch ? "rematch-" + id : id);
+            leaders[index] = leader;
+            if (leader is not null)
+                locks[index] = RegionalLeaguePresentation.GymLock(region, circuit, leader, clears, rematch, regionalLeagues, opponents);
+        }
+        return leagueBoardCache = new(source, slots, leaders, locks, stages, runLock);
+    }
+
     private void ResetRegionalLeagues()
     {
         regionalRegionId = "kanto"; regionalCircuitId = "kanto-classic"; regionalLeaderId = ""; regionalStage = 0;
-        openRegionalLeagueTab = false;
-        leagueRematch = false; leagueEntryCircuitId = null; pveSetupCircuitId = null; pveSetupOpponentId = null;
+        pveView = 0; openRegionalLeagueTab = false;
+        selectedTrialId = selectedPveOpponent = null; pveOpponentPage = 0;
+        selectedLeagueOpponent = null; checkpointId = null;
+        checkpointOpponents = null; checkpointLineupIds = null; checkpointLineup = [];
+        pveMedalCountSource = null;
+        leagueRematch = false; pveSetupCircuitId = null; pveSetupOpponentId = null;
+        communityCircuitId = communityTrainerId = ""; communityFinals = false;
     }
 
     private void OpenRegionalLineup(RegionalCircuitDto circuit)
@@ -36,14 +69,15 @@ public sealed partial class MainWindow
         mainSection = 3;
     }
 
-    private RegionalCircuitDto? SelectedRegionalCircuit => regionalLeagues.SelectMany(region => region.Circuits).FirstOrDefault(circuit => circuit.Id == regionalCircuitId);
+    private RegionalLeagueDto? LeagueRegion(string? id) =>
+        id == "community" ? communityLeague : regionalLeagues.FirstOrDefault(region => region.Id == id);
 
     private string? RegionalPreparationLock(OpponentDto opponent, string? circuitId)
     {
-        var clears = RegionalLeaguePresentation.Clears(trainer!);
+        var clears = GetLeagueClears();
         if (opponent.RegionId is null) return PvePresentation.LockReason(opponent, clears, opponents);
-        var circuit = regionalLeagues.SelectMany(region => region.Circuits).FirstOrDefault(circuit => circuit.Id == circuitId);
-        var region = regionalLeagues.FirstOrDefault(region => region.Id == opponent.RegionId);
+        var region = LeagueRegion(opponent.RegionId);
+        var circuit = region?.Circuits.FirstOrDefault(circuit => circuit.Id == circuitId);
         if (circuit is null || region is null || circuit.RegionId != region.Id) return "Choose a valid regional League lineup.";
         if (opponent.RegionalRole == "gym")
             return RegionalLeaguePresentation.GymLock(region, circuit, opponent, clears, opponent.RematchOf is not null, regionalLeagues, opponents);
@@ -56,158 +90,159 @@ public sealed partial class MainWindow
     {
         if (trainer is null) return;
         if (regionalLeagues.Count == 0) { ImGui.TextWrapped("The regional League catalog is loading. It retries automatically."); return; }
-        var clears = RegionalLeaguePresentation.Clears(trainer);
-        var region = regionalLeagues.FirstOrDefault(region => region.Id == regionalRegionId) ?? regionalLeagues[0];
+        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        var clears = GetLeagueClears();
+        var region = regionalLeagues.FirstOrDefault(entry => entry.Id == regionalRegionId) ?? regionalLeagues[0];
         regionalRegionId = region.Id;
-        var scale = CompanionScale;
-        ImGui.SetNextItemWidth(Math.Min(240 * scale, ImGui.GetContentRegionAvail().X));
-        if (ImGui.BeginCombo("Region", region.Name))
+        DrawPveChoiceLabel("Region");
+        foreach (var choice in regionalLeagues)
         {
-            foreach (var choice in regionalLeagues)
-                if (ImGui.Selectable(choice.Name, choice.Id == regionalRegionId))
-                {
-                    region = choice; regionalRegionId = choice.Id; regionalCircuitId = choice.Circuits.FirstOrDefault()?.Id ?? "";
-                    regionalLeaderId = ""; regionalStage = 0; leagueRematch = false;
-                }
-            ImGui.EndCombo();
+            ImGui.PushID(choice.Id);
+            var picked = PveSegment(choice.Name, choice == region, right);
+            ImGui.PopID();
+            if (!picked || choice == region) continue;
+            region = choice;
+            regionalRegionId = choice.Id;
+            regionalCircuitId = "";
+            regionalStage = 0;
+            regionalLeaderId = "";
+            leagueRematch = false;
         }
-        var circuit = region.Circuits.FirstOrDefault(circuit => circuit.Id == regionalCircuitId) ?? region.Circuits.FirstOrDefault();
-        if (circuit is null) { ImGui.TextWrapped("No League lineup is available for this region."); return; }
-        regionalCircuitId = circuit.Id;
-        if (region.Circuits.Count > 1)
+        var circuit = region.Circuits.FirstOrDefault(entry => entry.Id == regionalCircuitId) ?? region.Circuits.FirstOrDefault();
+        if (circuit is null)
         {
-            ImGui.SetNextItemWidth(Math.Min(430 * scale, ImGui.GetContentRegionAvail().X));
-            if (ImGui.BeginCombo("Lineup", circuit.Name))
-            {
-                foreach (var choice in region.Circuits)
-                    if (ImGui.Selectable(choice.Name, choice.Id == circuit.Id))
-                    { circuit = choice; regionalCircuitId = choice.Id; regionalLeaderId = ""; regionalStage = 0; leagueRematch = false; }
-                ImGui.EndCombo();
-            }
-        }
-        var champion = RegionalLeagueProgress.HasChampion(clears, region.Id);
-        if (!champion) leagueRematch = false;
-        if (DrawCompanionSegment("First clears", !leagueRematch, 126 * scale)) leagueRematch = false;
-        if (ImGui.GetContentRegionAvail().X >= 186 * scale + ImGui.GetStyle().ItemSpacing.X) ImGui.SameLine();
-        ImGui.BeginDisabled(!champion);
-        if (DrawCompanionSegment("Champion rematches", leagueRematch, 180 * scale)) leagueRematch = true;
-        ImGui.EndDisabled();
-        if (!champion && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Become this region's Champion to unlock level-100 rematches.");
-        var slots = RegionalLeaguePresentation.Milestones(region, circuit);
-        var earned = slots.Count(slot => RegionalLeaguePresentation.Earned(slot, clears));
-        ImGui.Spacing();
-        if (ImGui.BeginTable("RegionalStages", 3, ImGuiTableFlags.SizingStretchSame))
-        {
-            string[] labels = [region.Format == "trials" ? $"Island Challenge {earned}/{slots.Length}" : slots.Length == 0 ? "Entry requirements" : $"Gyms {earned}/{slots.Length}",
-                circuit.OpponentIds.Count == 1 ? "League challenge" : region.Format == "cup" ? "Champion Cup" : "Elite Four", region.Format == "trials" ? "League final" : "Champion"];
-            for (var index = 0; index < labels.Length; index++)
-            {
-                ImGui.TableNextColumn();
-                if (DrawAccentButton(labels[index], new Vector2(-1, 36 * scale), regionalStage == index ? CompanionAccent : CompanionMuted)) regionalStage = index;
-            }
-            ImGui.EndTable();
-        }
-        ImGui.Spacing();
-        if (regionalStage == 1) { DrawLeagueEntry(); return; }
-        if (regionalStage == 2) { DrawRegionalChampion(region, circuit, clears); return; }
-        if (slots.Length == 0)
-        {
-            var reason = RegionalLeaguePresentation.LeagueLock(region, circuit, clears, leagueRematch, regionalLeagues, opponents);
-            ImGui.TextWrapped(reason ?? "This lineup is ready. Prepare your team for the League challenge.");
-            if (DrawAccentButton("View League lineup", new Vector2(-1, 34 * scale), CompanionAccent)) regionalStage = 1;
+            ImGui.TextWrapped("No League lineup is available for this region.");
             return;
         }
-        DrawRegionalGymBoard(region, circuit, slots, clears);
+        if (region.Circuits.Count > 1)
+        {
+            DrawPveChoiceLabel("Lineup");
+            foreach (var choice in region.Circuits)
+            {
+                ImGui.PushID(choice.Id);
+                var picked = PveSegment(choice.Name, choice == circuit, right);
+                ImGui.PopID();
+                if (!picked || choice == circuit) continue;
+                circuit = choice;
+                regionalLeaderId = "";
+                regionalStage = 0;
+                leagueRematch = false;
+            }
+        }
+        regionalCircuitId = circuit.Id;
+        if (RegionalLeagueProgress.HasChampion(clears, region.Id))
+        {
+            if (PveSegment("Lv. 100 rematches", leagueRematch, right, first: true)) leagueRematch = !leagueRematch;
+        }
+        else leagueRematch = false;
+
+        var board = GetLeagueBoard(region, circuit, leagueRematch);
+        regionalStage = DrawLeagueBoardHeader(board, regionalStage == 1) ? 1 : 0;
+        if (regionalStage == 0)
+            regionalLeaderId = DrawLeagueTrainers(board, regionalLeaderId);
+        else
+            DrawLeagueEntry(board);
     }
 
-    private void DrawRegionalGymBoard(RegionalLeagueDto region, RegionalCircuitDto circuit, RegionalMilestoneDto[] slots, HashSet<string> clears)
+    private bool DrawLeagueBoardHeader(LeagueBoard board, bool finals)
+    {
+        var (region, circuit, _, _, _, clears) = board.Source;
+        var slots = board.Slots;
+        var community = region.Id == "community";
+        var runLabel = region.Format switch
+        {
+            "cup" => "Champion Cup",
+            "academy" => "League run",
+            _ => "Elite Four & Champion"
+        };
+        var trainerLabel = community ? "Trainers" : region.Format == "trials" ? "Trials" : "Gym Leaders";
+        var title = community ? circuit.Name : region.Format == "academy" ? region.Name : $"{region.Name} League";
+        var cleared = clears.Contains(circuit.OpponentIds.LastOrDefault() ?? "");
+        finals |= slots.Length == 0;
+        DrawCompanionPanel("LeagueProgress", new Vector2(9, 6) * CompanionScale, () =>
+        {
+            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+            ImGui.TextColored(CompanionAccent, title);
+            if (slots.Length > 0)
+            {
+                var count = slots.Count(slot => RegionalLeaguePresentation.Earned(slot, clears));
+                var unit = community ? "trainers cleared" : region.Format == "trials" ? "trials cleared" : "badges";
+                var progress = $"{count}/{slots.Length} {unit}";
+                SameLineIfFits(progress, right);
+                ImGui.TextColored(CompanionMuted, progress);
+                if (!community) DrawLeagueBadges(slots, clears, right);
+            }
+            if (board.RunLock is { } reason) PveWarning(reason);
+            else ImGui.TextColored(PokemonGreen, cleared
+                ? (community ? "League cleared · Trainer Card ribbon earned" : "League cleared")
+                : $"{runLabel} unlocked");
+            if (slots.Length == 0) return;
+            if (PveSegment(trainerLabel, !finals, right, first: true)) finals = false;
+            if (PveSegment(runLabel, finals, right)) finals = true;
+        });
+        return finals;
+    }
+
+    private void DrawLeagueBadges(RegionalMilestoneDto[] slots, HashSet<string> clears, float right)
     {
         var scale = CompanionScale;
-        var selectedSlot = circuit.PreferredLeaderIds.Contains(regionalLeaderId)
-            ? slots.FirstOrDefault(slot => slot.LeaderIds.Contains(regionalLeaderId)) : null;
-        if (selectedSlot is null)
+        var space = right - ImGui.GetItemRectMax().X - ImGui.GetStyle().ItemSpacing.X;
+        if (slots.Length == 0 || space < 16 * scale * slots.Length) return;
+        var cell = Math.Min(24 * scale, space / slots.Length);
+        ImGui.SameLine();
+        var pos = new Vector2(right - cell * slots.Length, ImGui.GetCursorScreenPos().Y);
+        ImGui.SetCursorScreenPos(pos);
+        ImGui.Dummy(new(cell * slots.Length, 30 * scale));
+        foreach (var slot in slots)
         {
-            selectedSlot = slots.FirstOrDefault(slot => !RegionalLeaguePresentation.Earned(slot, clears)) ?? slots[0];
-            var index = Array.IndexOf(slots, selectedSlot);
-            regionalLeaderId = circuit.PreferredLeaderIds.ElementAtOrDefault(index) ?? selectedSlot.LeaderIds[0];
+            var earned = RegionalLeaguePresentation.Earned(slot, clears);
+            DrawAchievementIconAt("league:" + slot.Id, pos + new Vector2(scale, (32 * scale - cell) / 2), new(cell - 2 * scale), earned);
+            if (ImGui.IsItemHovered() && ImGui.IsMouseHoveringRect(pos, pos + new Vector2(cell, 30 * scale)))
+                ImGui.SetTooltip($"{slot.Name} / {(earned ? "Earned" : "Not earned")}");
+            pos.X += cell;
         }
-        var available = ImGui.GetContentRegionAvail();
-        var sideBySide = available.X >= 690 * scale;
-        var listWidth = sideBySide ? available.X * 0.56f : available.X;
-        var detailWidth = sideBySide ? Math.Max(1, available.X - listWidth - 10 * scale) : available.X;
-        var cardHeight = ImGui.GetTextLineHeight() * 4 + 33 * scale;
-        var listHeight = sideBySide ? Math.Max(1, available.Y) : Math.Min(cardHeight * 2 + 12 * scale, Math.Max(180 * scale, available.Y * 0.45f));
-        ImGui.BeginChild("RegionalGyms", new Vector2(listWidth, listHeight), false);
-        if (ImGui.BeginTable("RegionalGymCards", listWidth >= 340 * scale ? 2 : 1, ImGuiTableFlags.SizingStretchSame))
+    }
+
+    private string DrawLeagueTrainers(LeagueBoard board, string leaderId)
+    {
+        var (region, circuit, rematch, _, _, clears) = board.Source;
+        var slots = board.Slots;
+        if (slots.Length == 0 || slots.Length != circuit.PreferredLeaderIds.Count || slots.Length != circuit.MilestoneIds.Count)
         {
-            for (var index = 0; index < slots.Length; index++)
+            ImGui.TextWrapped("The League catalog is still synchronizing.");
+            return "";
+        }
+        var community = region.Id == "community";
+        var selected = circuit.PreferredLeaderIds.IndexOf(leaderId);
+        if (selected < 0)
+        {
+            selected = Math.Max(0, Array.FindIndex(slots, slot => !RegionalLeaguePresentation.Earned(slot, clears)));
+            leaderId = circuit.PreferredLeaderIds[selected];
+        }
+        DrawPveBoard(slots.Length, (index, height) =>
+        {
+            var id = circuit.PreferredLeaderIds[index];
+            var slot = slots[index];
+            var entry = board.Leaders[index];
+            if (entry is null) { ImGui.TextDisabled("Loading..."); return; }
+            var earned = rematch ? clears.Contains(entry.Id) : RegionalLeaguePresentation.Earned(slot, clears);
+            if (!DrawPveRow(entry, selected == index, earned, board.LeaderLocks[index], height, community ? null : slot)) return;
+            leaderId = id;
+            selected = index;
+        }, () =>
+        {
+            if (board.Leaders[selected] is not { } leader)
             {
-                var slot = slots[index];
-                var leaderId = slot.Id == selectedSlot.Id ? regionalLeaderId : circuit.PreferredLeaderIds.ElementAtOrDefault(index) ?? slot.LeaderIds[0];
-                var leader = opponents.FirstOrDefault(entry => entry.Id == (leagueRematch ? "rematch-" + leaderId : leaderId));
-                if (leader is null) continue;
-                ImGui.TableNextColumn();
-                var reason = RegionalLeaguePresentation.GymLock(region, circuit, leader, clears, leagueRematch, regionalLeagues, opponents);
-                if (DrawRegionalGymCard(slot, leader, slot.Id == selectedSlot.Id, RegionalLeaguePresentation.Earned(slot, clears), reason, cardHeight))
-                { regionalLeaderId = leaderId; selectedSlot = slot; }
+                ImGui.TextWrapped("The trainer lineup is loading.");
+                return;
             }
-            ImGui.EndTable();
-        }
-        ImGui.EndChild();
-        if (sideBySide) ImGui.SameLine(0, 10 * scale); else ImGui.Spacing();
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(14, 12) * scale);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, CompanionSurface);
-        ImGui.BeginChild("RegionalGymDetail", new Vector2(detailWidth, sideBySide ? Math.Max(1, available.Y) : 310 * scale), true);
-        var opponent = opponents.FirstOrDefault(entry => entry.Id == (leagueRematch ? "rematch-" + regionalLeaderId : regionalLeaderId));
-        if (opponent is not null)
-        {
-            var reason = RegionalLeaguePresentation.GymLock(region, circuit, opponent, clears, leagueRematch, regionalLeagues, opponents);
-            DrawRegionalOpponent(opponent, selectedSlot.Name, reason, circuit.Id);
-            if (trainer!.PveProgress.LegacyLeagueCredits.Contains(regionalLeaderId)) ImGui.TextWrapped("Progress carried over from your previous Gym or League victories.");
-        }
-        ImGui.EndChild(); ImGui.PopStyleColor(); ImGui.PopStyleVar();
-    }
-
-    private bool DrawRegionalGymCard(RegionalMilestoneDto slot, OpponentDto opponent, bool selected, bool earned, string? reason, float height)
-    {
-        var clicked = DrawPveCardSurface("RegionalGym##" + slot.Id, height, selected, out var min, out var max, out var after);
-        var scale = CompanionScale; var width = Math.Max(1, max.X - min.X - 24 * scale);
-        ImGui.GetWindowDrawList().PushClipRect(min + new Vector2(5 * scale, 0), max - new Vector2(5 * scale, 0), true);
-        ImGui.SetCursorScreenPos(min + new Vector2(12, 10) * scale); ImGui.BeginGroup();
-        DrawClippedText(earned ? "EARNED" : reason is null ? "NEXT CHALLENGE" : "LOCKED", width, earned ? PokemonGreen : reason is null ? CompanionAccent : CompanionMuted);
-        DrawClippedText(opponent.Name, width, selected ? CompanionAccent : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        DrawPveFormatLine($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}", width, opponent.GameType == "doubles", CompanionMuted);
-        DrawClippedText(slot.Name, width, CompanionMuted);
-        ImGui.EndGroup(); ImGui.GetWindowDrawList().PopClipRect(); ImGui.SetCursorScreenPos(after);
-        return clicked;
-    }
-
-    private void DrawRegionalOpponent(OpponentDto opponent, string reward, string? reason, string circuitId)
-    {
-        ImGui.TextColored(CompanionAccent, opponent.Name);
-        DrawPveFormatLine($"{opponent.Specialty} / Lv. {opponent.RecommendedLevel}", ImGui.GetContentRegionAvail().X, opponent.GameType == "doubles", CompanionMuted);
-        ImGui.TextWrapped(opponent.TacticalHint);
-        if (reward.Length > 0) ImGui.TextColored(PokemonBlue, reward);
-        DrawPveTeamStrip(opponent.TeamSpecies.ToArray(), ImGui.GetContentRegionAvail().X);
-        ImGui.TextWrapped($"Signature partner: {opponent.Ace}");
-        ImGui.TextWrapped($"¥ {opponent.RewardCurrency:N0} / {opponent.RewardExperience * (InventoryCount("expshare") > 0 ? 2 : 1):N0} party EXP");
-        ImGui.TextWrapped("Medicine: 3 actions. Held items remain active.");
-        if (reason is not null) ImGui.TextWrapped(reason);
-        ImGui.BeginDisabled(busy || CollectionLocked || reason is not null);
-        if (DrawAccentButton("Prepare battle", new Vector2(-1, 34 * CompanionScale), CompanionAccent)) OpenPveChallenge(opponent.Id, circuitId);
-        ImGui.EndDisabled();
-    }
-
-    private void DrawRegionalChampion(RegionalLeagueDto region, RegionalCircuitDto circuit, HashSet<string> clears)
-    {
-        var original = circuit.OpponentIds.LastOrDefault();
-        var champion = opponents.FirstOrDefault(entry => entry.Id == (leagueRematch ? "rematch-" + original : original));
-        if (champion is null) { ImGui.TextWrapped("The Champion lineup is loading."); return; }
-        var complete = original is not null && clears.Contains(original);
-        ImGui.TextColored(complete ? PokemonGreen : PokemonYellow, complete ? $"{region.Name} League complete" : "Final opponent");
-        var reason = RegionalLeaguePresentation.LeagueLock(region, circuit, clears, leagueRematch, regionalLeagues, opponents);
-        if (!complete) reason ??= "Reach the final battle of this region's League run to earn the first victory.";
-        DrawRegionalOpponent(champion, circuit.Name, reason, circuit.Id);
-        if (DrawAccentButton("View League run", new Vector2(-1, 32 * CompanionScale), CompanionAccent)) regionalStage = 1;
+            DrawPveMatchup(leader, community ? leader.Description : slots[selected].Name, compact: true);
+            if (trainer!.PveProgress.LegacyLeagueCredits.Contains(leaderId))
+                ImGui.TextWrapped("Progress carried over from your previous Gym or League victories.");
+            DrawPvePrepare(leader, board.LeaderLocks[selected], circuit.Id);
+            DrawPveTactics(leader);
+        });
+        DrawPveParty(compact: true);
+        return leaderId;
     }
 }

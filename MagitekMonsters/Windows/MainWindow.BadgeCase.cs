@@ -51,7 +51,7 @@ public sealed partial class MainWindow
     {
         var region = record.Region;
         if (region.Circuits.Count == 0) return;
-        var clears = RegionalLeaguePresentation.Clears(trainer!);
+        var clears = GetLeagueClears();
         var badgeLabel = region.Format == "trials" ? "trials" : "badges";
         DrawGoalText($"League lineups / {record.CompletedCircuits.Count:N0} of {region.Circuits.Count:N0} cleared", CompanionAccent);
         foreach (var circuit in region.Circuits)

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Contracts;
 using MagitekMonsters.Models;
 
 namespace MagitekMonsters.Windows;
@@ -86,7 +87,10 @@ public sealed partial class MainWindow
             return;
         }
         TradeText(active.PartnerName, CompanionAccent);
-        TradeText(active.PartnerUid + (DateTimeOffset.TryParse(active.ExpiresAt, out var expiry) ? $" / Expires {expiry.ToLocalTime():t}" : ""), CompanionMuted);
+        var partnerCode = active.PartnerUid == active.PartnerName ? "" : active.PartnerUid;
+        if (DateTimeOffset.TryParse(active.ExpiresAt, out var expiry))
+            partnerCode += (partnerCode.Length > 0 ? " / " : "") + $"Expires {expiry.ToLocalTime():t}";
+        if (partnerCode.Length > 0) TradeText(partnerCode, CompanionMuted);
         DrawTradePair(active.YourPokemon, active.TheirPokemon);
         if (ImGui.TreeNode("Inspect stats & moves"))
         { DrawTradeInspectionPair(active.YourPokemon, active.TheirPokemon); ImGui.TreePop(); }
@@ -137,7 +141,10 @@ public sealed partial class MainWindow
         if (pokemon.TradeLockId is not null) return "This Pokémon is already reserved for trading.";
         if (pokemon.Fusion is not null || pokemon.FusionHostId.Length > 0) return "Unfuse this Pokémon before trading it.";
         if (IsRestrictedTradeSpecies(pokemon)) return "Legendary and Mythical Pokémon cannot be traded.";
-        return pokemon.PartySlot is not null && trainer!.Party.Count <= 1 ? "Keep at least one Pokémon in your party." : null;
+        if (pokemon.PartySlot is null) return null;
+        if (trainer!.Party.Count <= 1) return "Keep at least one Pokémon in your party.";
+        return trainer.Storage.Count >= StorageLimits.TotalCapacity
+            ? "Your PC is full. Choose a boxed Pokémon or free a slot first." : null;
     }
 
     private void DrawTradingChoice(bool wonder)
@@ -181,9 +188,9 @@ public sealed partial class MainWindow
             {
                 ImGui.TableSetupColumn("Pokémon", ImGuiTableColumnFlags.WidthFixed, 38 * CompanionScale);
                 ImGui.TableSetupColumn("Receipt", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableNextColumn(); DrawPokemonIcon(receipt.Received.Appearance, receipt.Received.Shiny, new Vector2(34 * CompanionScale));
+                ImGui.TableNextColumn(); DrawPokemonIcon(receipt.Received.Appearance, receipt.Received.Shiny, new Vector2(34 * CompanionScale), receipt.Received.Gender);
                 ImGui.TableNextColumn();
-                TradeText($"{(receipt.Kind == "wonder" ? "Wonder Trade" : "Direct trade")} / {receipt.PartnerName} ({receipt.PartnerUid})", receipt.SeenAt is null ? PokemonYellow : CompanionAccent);
+                TradeText($"{(receipt.Kind == "wonder" ? "Wonder Trade" : "Direct trade")} / {receipt.PartnerUid}", receipt.SeenAt is null ? PokemonYellow : CompanionAccent);
                 TradeText($"Gave {receipt.Given.DisplaySpecies} / Received {(receipt.Received.Shiny ? "Shiny " : "")}{receipt.Received.DisplaySpecies}", ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
                 if (DateTimeOffset.TryParse(receipt.CreatedAt, out var at)) TradeText(at.ToLocalTime().ToString("g"), CompanionMuted);
                 ImGui.EndTable();

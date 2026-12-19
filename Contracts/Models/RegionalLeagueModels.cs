@@ -7,6 +7,8 @@ public sealed class RegionalLeagueDto
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Format { get; set; } = "standard";
+    public int CurrentSeason { get; set; }
+    public System.DateTimeOffset? SeasonEndsAt { get; set; }
     public List<string> RequiredOpponentIds { get; set; } = [];
     public List<RegionalMilestoneDto> Milestones { get; set; } = [];
     public List<RegionalCircuitDto> Circuits { get; set; } = [];

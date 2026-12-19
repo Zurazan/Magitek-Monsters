@@ -11,6 +11,8 @@
     <Punchline>Pokemon</Punchline>
     <Description>Pokemon</Description>
     <Tags>pokemon</Tags>
+    <PortraitRoot>$(MSBuildProjectDirectory)/../Graphics</PortraitRoot>
+    <PortraitRoot Condition="Exists('$(PortraitRoot)/emerald/asset-manifest.json')">$(PortraitRoot)/emerald</PortraitRoot>
   </PropertyGroup>
 
   <ItemGroup>
@@ -29,6 +31,9 @@
     <EmbeddedResource Include="Data\move-effects.json" LogicalName="MagitekMonsters.MoveEffects.json" />
     <EmbeddedResource Include="Data\box-skins.json" LogicalName="MagitekMonsters.BoxSkins.json" />
     <EmbeddedResource Include="Data\box-skins.png" LogicalName="MagitekMonsters.BoxSkins.png" />
+    <EmbeddedResource Include="Data\emerald-ui.png" LogicalName="MagitekMonsters.EmeraldUi.png" />
+    <EmbeddedResource Include="Data\emerald-ui.json" LogicalName="MagitekMonsters.EmeraldUi.json" />
+    <EmbeddedResource Include="Data\Battlefields\*.png" LogicalName="MagitekMonsters.Battlefields.%(Filename).png" />
     <ProjectReference Include="..\Contracts\MagitekMonsters.Contracts.csproj" />
     <ProjectReference Include="..\Tools\AssetCatalogCompiler\AssetCatalogCompiler.csproj" ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" GlobalPropertiesToRemove="TargetFramework;RuntimeIdentifier;SelfContained;Platform" />
     <PackageReference Include="SixLabors.ImageSharp" Version="4.1.3" />
@@ -39,8 +44,8 @@
   <Import Project="ImageSharp.props" />
 
   <ItemGroup>
-    <Content Include="..\Graphics\types\**\*.png">
-      <Link>Graphics\types\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    <Content Include="..\Graphics\types\emerald\**\*.png">
+      <Link>Graphics\types\emerald\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </Content>
@@ -48,32 +53,17 @@
       <Link>images\icon.png</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="..\Graphics\items\**\*.png">
+    <Content Include="..\Graphics\items\*-z--bag.png">
       <Link>Graphics\items\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </Content>
-    <Content Include="..\Graphics\effects\*.png">
-      <Link>Graphics\effects\%(Filename)%(Extension)</Link>
+    <Content Include="$(PortraitRoot)/pokemon/**/*.png">
+      <Link>Graphics\pokemon\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </Content>
-    <Content Include="..\Graphics\pokemon\*.png">
-      <Link>Graphics\pokemon\%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Visible>false</Visible>
-    </Content>
-    <Content Include="..\Graphics\pokemon\shiny\*.png">
-      <Link>Graphics\pokemon\shiny\%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Visible>false</Visible>
-    </Content>
-    <Content Include="..\Graphics\overrides\items\*.png">
-      <Link>Graphics\overrides\items\%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Visible>false</Visible>
-    </Content>
-    <Content Include="..\Graphics\asset-manifest.json">
+    <Content Include="$(PortraitRoot)/asset-manifest.json">
       <Link>Graphics\asset-manifest.json</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
@@ -85,8 +75,8 @@
     </Content>
   </ItemGroup>
   <Target Name="GenerateAssetCatalogSnapshot" BeforeTargets="BeforeCompile"
-          Inputs="$(MSBuildProjectDirectory)/../Graphics/asset-manifest.json;$(MSBuildProjectDirectory)/../Tools/AssetCatalogCompiler/bin/$(Configuration)/net10.0/AssetCatalogCompiler.dll"
+          Inputs="$(PortraitRoot)/asset-manifest.json;$(MSBuildProjectDirectory)/../Tools/AssetCatalogCompiler/bin/$(Configuration)/net10.0/AssetCatalogCompiler.dll"
           Outputs="$(MSBuildProjectDirectory)/obj/asset-catalog/$(Configuration)/asset-catalog.bin">
-    <Exec Command="dotnet &quot;$(MSBuildProjectDirectory)/../Tools/AssetCatalogCompiler/bin/$(Configuration)/net10.0/AssetCatalogCompiler.dll&quot; &quot;$(MSBuildProjectDirectory)/../Graphics/asset-manifest.json&quot; &quot;$(MSBuildProjectDirectory)/obj/asset-catalog/$(Configuration)/asset-catalog.bin&quot;" />
+    <Exec Command="dotnet &quot;$(MSBuildProjectDirectory)/../Tools/AssetCatalogCompiler/bin/$(Configuration)/net10.0/AssetCatalogCompiler.dll&quot; &quot;$(PortraitRoot)/asset-manifest.json&quot; &quot;$(MSBuildProjectDirectory)/obj/asset-catalog/$(Configuration)/asset-catalog.bin&quot;" />
   </Target>
 </Project>

@@ -1,11 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Models;
 using MagitekMonsters.Services;
-using MagitekMonsters.Contracts;
 
 namespace MagitekMonsters.Windows;
 
@@ -13,7 +13,6 @@ public sealed partial class MainWindow
 {
     private bool LeagueBusy => trainer?.LeagueRun?.Status is "active" or "between";
     private bool leagueRematch;
-    private string? leagueEntryCircuitId;
 
     private void RestoreTrainerBattle()
     {
@@ -22,69 +21,52 @@ public sealed partial class MainWindow
         if (battle is null || battle.Id != saved.Id || saved.Revision > battle.Revision) battle = saved;
     }
 
-    private void DrawLeagueEntry()
+    private string? selectedLeagueOpponent;
+    private string? checkpointId;
+    private int checkpointStage;
+    private int checkpointPreview;
+    private List<OpponentDto>? checkpointOpponents;
+    private List<string>? checkpointLineupIds;
+    private OpponentDto?[] checkpointLineup = [];
+
+    private void DrawLeagueEntry(LeagueBoard board)
     {
         if (trainer is null) return;
+        var (region, circuit, rematch, _, _, clears) = board.Source;
+        var stages = board.Stages;
+        if (stages.Length == 0) { ImGui.TextWrapped("The League lineup is loading."); return; }
         var scale = CompanionScale;
-        ImGui.Spacing();
-        var circuit = SelectedRegionalCircuit;
-        var region = regionalLeagues.FirstOrDefault(region => region.Id == circuit?.RegionId);
-        var clears = RegionalLeaguePresentation.Clears(trainer);
-        var champion = RegionalLeagueProgress.HasChampion(clears, region?.Id);
-        if (circuit is null)
+        var selected = Array.FindIndex(stages, stage => stage.Id == selectedLeagueOpponent);
+        if (selected < 0) selected = 0;
+        var eligible = board.RunLock is null;
+        var disabled = busy || !eligible || CollectionLocked || trainer.Party.Count == 0;
+        var prepare = false;
+        var note = stages.Length == 1 ? "One battle with your chosen team." : $"{stages.Length} fights · HP, PP and status carry over.";
+        var title = region.Id == "community" ? circuit.Name : $"{region.Name} League";
+        var preview = DrawLeagueLineup(stages, selected, title, index =>
         {
-            ImGui.BeginDisabled(busy || LeagueBusy);
-            if (DrawCompanionSegment("Original League", !leagueRematch, 145 * scale)) leagueRematch = false;
+            prepare = PveAction(note, "Prepare League run", disabled, compact: true);
+            if (index != stages.Length - 1 || !clears.Contains(circuit.OpponentIds[^1])) return;
+            ImGui.BeginDisabled(disabled);
+            if (DrawAccentButton($"Rematch {stages[index].Name} separately", new(-1, 30 * scale), CompanionMuted))
+                OpenPveChallenge(stages[index].Id, circuit.Id);
             ImGui.EndDisabled();
-            if (ImGui.GetContentRegionAvail().X >= 315 * scale + ImGui.GetStyle().ItemSpacing.X) ImGui.SameLine();
-            ImGui.BeginDisabled(busy || !champion || LeagueBusy);
-            if (DrawCompanionSegment("Level-100 rematch", leagueRematch, 170 * scale)) leagueRematch = true;
-            ImGui.EndDisabled();
-        }
-        if (!champion) { leagueRematch = false; ImGui.TextDisabled("Rematch League unlocks after defeating the Champion."); }
-        var stages = circuit is null ? PvePresentation.LeagueStages(opponents, leagueRematch)
-            : RegionalLeaguePresentation.Stages(opponents, circuit, leagueRematch);
-        ImGui.Spacing();
-        if (region is not null) ImGui.TextColored(PokemonBlue, $"{region.Name} / {circuit!.Name}");
-        ImGui.TextColored(CompanionAccent, $"{stages.Length} fights. One committed team.");
-        ImGui.TextWrapped("Defeat the listed lineup to complete this League. HP, status and PP carry over. No free healing. Your team and builds stay locked until the run ends.");
-        ImGui.TextWrapped("Each fight has three medicine actions, shared with its following checkpoint. Rewards are saved after each victory. Disconnecting pauses the run.");
-        if (trainer.LeagueRun is { } last && !LeagueBusy)
-            ImGui.TextWrapped($"Last run: {last.RegionName ?? "Previous League"} / {last.Status.ToUpperInvariant()} / {last.Stage}/{last.OpponentIds.Count} cleared");
-        DrawLeagueStages(stages.Select(entry => entry.Id).ToArray(), -1);
-        ImGui.Spacing();
-        ImGui.BeginChild("LeagueEntryOpponents", new Vector2(0, Math.Max(150 * scale, ImGui.GetContentRegionAvail().Y - 112 * scale)), false);
-        foreach (var stage in stages)
-        {
-            ImGui.PushID(stage.Id);
-            ImGui.TextColored(CompanionAccent, $"{stage.TrainerClass} / {stage.Name}");
-            DrawPveFormatLine($"Lv. {stage.RecommendedLevel} / Difficulty {stage.Difficulty}/5 / IVs {stage.DefaultIvs}/31",
-                ImGui.GetContentRegionAvail().X, stage.GameType == "doubles", CompanionMuted);
-            ImGui.TextWrapped(stage.TacticalHint);
-            DrawPveTeamStrip(stage.TeamSpecies.ToArray(), ImGui.GetContentRegionAvail().X);
-            ImGui.Separator(); ImGui.Spacing(); ImGui.PopID();
-        }
-        ImGui.EndChild();
-        var first = stages.FirstOrDefault();
-        var reason = region is not null && circuit is not null
-            ? RegionalLeaguePresentation.LeagueLock(region, circuit, clears, leagueRematch, regionalLeagues, opponents)
-            : first is null ? "League catalog is unavailable." : PvePresentation.LockReason(first, clears, opponents, false);
-        var eligible = first is not null && reason is null;
-        if (reason is not null) ImGui.TextWrapped(reason);
-        ImGui.BeginDisabled(busy || !eligible || CollectionLocked || trainer.Party.Count == 0);
-        if (DrawAccentButton("Prepare League run", new Vector2(210, 34) * scale, CompanionAccent))
+        });
+        selectedLeagueOpponent = stages[preview].Id;
+        if (prepare)
         {
             pveTeamIds.Clear();
             foreach (var pokemon in trainer.Party) pveTeamIds.Add(pokemon.Id);
-            leagueEntryCircuitId = circuit?.Id;
             ImGui.OpenPopup("League preparation");
         }
-        ImGui.EndDisabled();
+        DrawPveParty(compact: true);
+        if (trainer.LeagueRun is { } last && !LeagueBusy)
+            ImGui.TextWrapped($"Last run · {last.RegionName ?? "Previous League"} / {last.Status} / {last.Stage} of {last.OpponentIds.Count} cleared");
         var work = ImGui.GetMainViewport().WorkSize;
         ImGui.SetNextWindowSize(new Vector2(Math.Min(720 * scale, work.X * 0.9f), Math.Min(650 * scale, work.Y * 0.85f)), ImGuiCond.Appearing);
         if (BeginCenteredModal("League preparation", ImGuiWindowFlags.None))
         {
-            ImGui.TextColored(PokemonYellow, leagueRematch ? "COMMIT YOUR TEAM / LEVEL-100 REMATCH" : "COMMIT YOUR TEAM");
+            ImGui.TextColored(PokemonYellow, rematch ? "COMMIT YOUR TEAM / LEVEL-100 REMATCH" : "COMMIT YOUR TEAM");
             ImGui.BeginChild("LeaguePreparationBody", new Vector2(0, -58 * scale), false);
             ImGui.TextWrapped("Levels, moves, stats and held items are frozen for this run. Earned EXP still goes to your normal party, but does not refill HP/PP or change the run's builds. Buy supplies before entering.");
             ImGui.TextWrapped("Three medicine actions per fight and checkpoint combined. No free healing or refunds. Victory rewards are saved after every fight.");
@@ -98,86 +80,153 @@ public sealed partial class MainWindow
             if (DrawAccentButton("Enter the League", new Vector2(190, 34) * scale, PokemonRed))
             {
                 var ids = trainer.Party.OrderBy(entry => entry.PartySlot).Where(entry => pveTeamIds.Contains(entry.Id)).Select(entry => entry.Id).ToArray();
-                ImGui.CloseCurrentPopup(); Run(() => StartLeague(ids), "Entering the Pokémon League...");
+                ImGui.CloseCurrentPopup(); Run(() => StartLeague(ids, rematch, circuit.Id), "Entering the Pokémon League...");
             }
             ImGui.EndDisabled(); ImGui.SameLine();
             if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
             ImGui.EndPopup();
         }
-        ImGui.Separator();
+    }
+
+    private int DrawLeagueLineup(OpponentDto[] stages, int selected, string title, Action<int> drawAction)
+    {
+        DrawPveBoard(stages.Length, (index, height) =>
+        {
+            var opponent = stages[index];
+            var label = opponent.RegionalRole == "champion" ? "Champion" : $"Fight {index + 1}";
+            if (opponent.GameType == "doubles") label += " · Doubles";
+            if (DrawPveListItem($"Stage{index}", opponent.Name, PvePartner(opponent), label, CompanionMuted, selected == index, height))
+                selected = index;
+        }, () =>
+        {
+            var opponent = stages[selected];
+            DrawPveMatchup(opponent, title, compact: true);
+            drawAction(selected);
+            DrawPveTactics(opponent);
+        });
+        return selected;
     }
 
     private bool DrawLeagueCheckpoint()
     {
         var run = trainer?.LeagueRun;
         if (run?.Status != "between" || battle?.Status == "active") return false;
+        if (checkpointId != run.Id || checkpointStage != run.Stage)
+        {
+            checkpointId = run.Id;
+            checkpointStage = checkpointPreview = run.Stage;
+        }
         var scale = CompanionScale;
-        DrawSectionHeader("League checkpoint", $"{run.RegionName ?? "Previous League"} / {(run.Rematch ? "Level-100 rematch" : run.CircuitName ?? "League run")} / {run.Stage}/{run.OpponentIds.Count} victories saved");
-        DrawLeagueStages(run.OpponentIds.ToArray(), run.Stage);
-        var next = opponents.FirstOrDefault(entry => entry.Id == run.OpponentIds.ElementAtOrDefault(run.Stage));
-        var buttonHeight = Math.Max(32 * scale, ImGui.GetFrameHeight());
-        var inline = ImGui.GetContentRegionAvail().X >= 380 * scale;
-        var footerHeight = buttonHeight * (inline ? 1 : 2) + ImGui.GetTextLineHeightWithSpacing() * 2 + 18 * scale;
-        ImGui.BeginChild("LeagueCheckpointBody", new Vector2(0, Math.Max(1, ImGui.GetContentRegionAvail().Y - footerHeight)), false);
-        DrawLeagueNextOpponent(next, run);
-        ImGui.Spacing();
-        DrawLeagueCheckpointBag(run);
-        ImGui.EndChild(); ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
+        if (checkpointOpponents != opponents || checkpointLineupIds != run.OpponentIds)
+        {
+            checkpointOpponents = opponents;
+            checkpointLineupIds = run.OpponentIds;
+            checkpointLineup = run.OpponentIds.Select(id => PvePresentation.Find(opponents, id)).ToArray();
+        }
+        var next = checkpointLineup.ElementAtOrDefault(run.Stage);
+        var buttonHeight = Math.Max(34 * scale, ImGui.GetFrameHeight());
+        var width = ImGui.GetContentRegionAvail().X;
+        var action = next is null ? "Continue run" : $"Challenge {next.Name}";
+        if (ImGui.CalcTextSize(action).X + 24 * scale > width) action = "Continue run";
+        var actionWidth = Math.Max(200 * scale, ImGui.CalcTextSize(action).X + 24 * scale);
+        var inline = width >= actionWidth + ImGui.CalcTextSize("Abandon run").X + 42 * scale;
+        var footerHeight = buttonHeight * (inline ? 1 : 2) + ImGui.GetTextLineHeightWithSpacing() + 22 * scale;
+        DrawLeagueProgress(run);
+        DrawLeagueMedicineAllowance(run);
+        if (ImGui.BeginChild("LeagueCheckpointBody", new Vector2(0, Math.Max(1, ImGui.GetContentRegionAvail().Y - footerHeight)), false))
+            DrawLeagueCheckpointBag(run);
+        ImGui.EndChild();
+        ImGui.Separator();
         var living = run.Vitals.Count(entry => entry.Hp > 0);
         var doubles = run.DoublesEnabled && next?.GameType == "doubles";
-        ImGui.BeginDisabled(busy || living < (doubles ? 2 : 1));
-        if (DrawAccentButton($"Continue to {next?.Name ?? "next fight"}", new Vector2(inline ? 230 * scale : -1, buttonHeight), CompanionAccent)) Run(NextLeague, "Continuing the League run...");
-        ImGui.EndDisabled();
-        if (inline) ImGui.SameLine();
+        var needsRevive = living < (doubles ? 2 : 1);
+        var hint = needsRevive ? doubles ? "Revive a second Pokémon for doubles." : "Revive a Pokémon to continue."
+            : doubles ? "Double battle · First two healthy Pokémon lead." : "HP, status and PP carry over.";
+        DrawClippedText(hint, width, needsRevive ? PokemonOrange : CompanionMuted);
         ImGui.BeginDisabled(busy);
-        if (DrawAccentSmallButton("Abandon run", PokemonOrange)) ImGui.OpenPopup("Abandon League run?");
+        if (DrawAccentButton("Abandon run", new(inline ? 120 * scale : -1, buttonHeight), PokemonOrange))
+            ImGui.OpenPopup("Abandon League run?");
         ImGui.EndDisabled();
-        DrawClippedText(doubles ? living < 2 ? "Revive a second Pokémon before the Double Battle." : "Double Battle / First two healthy Pokémon lead."
-            : "No automatic healing. Close and resume later.", ImGui.GetContentRegionAvail().X, doubles && living < 2 ? PokemonOrange : CompanionMuted);
+        if (inline)
+        {
+            ImGui.SameLine();
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - actionWidth);
+        }
+        ImGui.BeginDisabled(busy || needsRevive);
+        if (DrawAccentButton(action, new(inline ? actionWidth : -1, buttonHeight), CompanionAccent))
+            Run(NextLeague, "Continuing the League run...");
+        ImGui.EndDisabled();
         if (BeginConfirmationModal("Abandon League run?"))
         {
-            ImGui.TextWrapped("End this run? Cleared-fight rewards stay saved. Used supplies are not refunded. Your next run starts from Elite Four I.");
+            ImGui.TextWrapped("End this run? Cleared-fight rewards stay saved. Used supplies are not refunded. Your next run starts from the first fight.");
             if (DrawConfirmationActions("Abandon", PokemonRed, busy, "Keep playing")) { ImGui.CloseCurrentPopup(); Run(AbandonLeague, "Abandoning the League run..."); }
             EndConfirmationModal();
         }
         return true;
     }
 
-    private void DrawLeagueStages(string[] ids, int stage)
+    private void DrawLeagueProgress(LeagueRunDto run)
     {
         var scale = CompanionScale;
-        var columns = ImGui.GetContentRegionAvail().X >= 560 * scale ? Math.Max(1, ids.Length) : 1;
-        if (!ImGui.BeginTable("LeagueStageTracker", columns, ImGuiTableFlags.SizingStretchSame)) return;
-        for (var index = 0; index < ids.Length; index++)
+        var width = ImGui.GetContentRegionAvail().X;
+        var count = run.OpponentIds.Count;
+        var progress = $"{run.Stage}/{count} cleared";
+        var textWidth = ImGui.CalcTextSize(progress).X;
+        var circuit = run.CircuitName ?? run.RegionName ?? "Pokémon League";
+        DrawClippedText(run.Rematch ? $"{circuit} / Lv. 100" : circuit, width, CompanionAccent);
+        var start = ImGui.GetCursorScreenPos();
+        DrawClippedText("League checkpoint", width - textWidth - 8 * scale, Vector4.One);
+        RaidText(new(start.X + width - textWidth, start.Y), textWidth, progress, CompanionMuted);
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var columns = Math.Clamp((int)((width + gap) / (75 * scale + gap)), 1, Math.Max(1, count));
+        var buttonWidth = MathF.Floor((width - gap * (columns - 1)) / columns);
+        const string scoutPopup = "League opponent";
+        const string elite = "Elite Four ", champion = "Champion ";
+        for (var i = 0; i < count; i++)
         {
-            ImGui.TableNextColumn();
-            var opponent = opponents.FirstOrDefault(entry => entry.Id == ids[index]);
-            var cleared = stage >= 0 && index < stage;
-            var next = index == stage;
-            var color = cleared ? PokemonGreen : next ? CompanionAccent : CompanionMuted;
-            var position = ImGui.GetCursorScreenPos();
-            var width = ImGui.GetContentRegionAvail().X;
-            DrawClippedText($"{index + 1}. {opponent?.Name ?? "League opponent"}", width, color);
-            if (ImGui.IsItemHovered() && opponent is not null) ImGui.SetTooltip($"{opponent.Name}\n{(cleared ? "Victory saved" : next ? "Next fight" : "Upcoming fight")}");
-            ImGui.GetWindowDrawList().AddRectFilled(position + new Vector2(0, ImGui.GetTextLineHeight() + 4 * scale),
-                position + new Vector2(width, ImGui.GetTextLineHeight() + 7 * scale), ImGui.GetColorU32(color with { W = cleared || next ? 0.8f : 0.3f }));
-            ImGui.Dummy(new Vector2(0, 9 * scale));
+            if (i % columns != 0) ImGui.SameLine();
+            var opponent = checkpointLineup[i];
+            var fullName = opponent?.Name ?? $"Fight {i + 1}";
+            var name = fullName.StartsWith(elite, StringComparison.Ordinal) ? fullName[elite.Length..]
+                : fullName.StartsWith(champion, StringComparison.Ordinal) ? fullName[champion.Length..] : fullName;
+            var color = i < run.Stage ? PokemonGreen : i == run.Stage ? CompanionAccent : CompanionMuted;
+            ImGui.BeginDisabled(busy || opponent is null);
+            if (DrawAccentButton($"{(i < run.Stage ? "✓ " : i == run.Stage ? "› " : "")}{name}##CheckpointOpponent{i}",
+                new(buttonWidth, Math.Max(25 * scale, ImGui.GetFrameHeight())), color))
+            {
+                checkpointPreview = i;
+                ImGui.OpenPopup(scoutPopup);
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip($"{fullName}\n{(i < run.Stage ? "Cleared" : i == run.Stage ? "Up next" : "Upcoming")}");
         }
-        ImGui.EndTable();
+        if (!ImGui.IsPopupOpen(scoutPopup)) return;
+        var work = ImGui.GetMainViewport().WorkSize;
+        ImGui.SetNextWindowSize(new(Math.Min(580 * scale, work.X * .9f), Math.Min(430 * scale, work.Y * .85f)), ImGuiCond.Appearing);
+        if (!BeginCenteredModal(scoutPopup, ImGuiWindowFlags.None)) return;
+        ImGui.BeginChild("LeagueOpponentDetails", new Vector2(0, -ImGui.GetFrameHeightWithSpacing()), false);
+        if (checkpointLineup.ElementAtOrDefault(checkpointPreview) is { } preview)
+            DrawPveMatchup(preview, circuit, run.DoublesEnabled);
+        else ImGui.TextWrapped("Opponent details are unavailable.");
+        ImGui.EndChild();
+        if (ImGui.Button("Close")) ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
     }
 
-    private void DrawTrainerForfeit()
+    private void DrawTrainerForfeit(bool open)
     {
-        if (DrawAccentSmallButton(battle?.FrontierId is not null ? "Forfeit Frontier run" : battle?.LeagueId is null ? "Forfeit battle" : "Forfeit League run", PokemonOrange)) ImGui.OpenPopup("Forfeit trainer battle?");
+        if (open) ImGui.OpenPopup("Forfeit trainer battle?");
         if (!BeginConfirmationModal("Forfeit trainer battle?")) return;
         ImGui.TextWrapped("This counts as a defeat. Used supplies are not refunded. League and Frontier forfeits end the entire run. Previously earned rewards and permanent unlocks stay saved.");
         if (battle is { DefeatPenaltyCap: > 0 }) DrawPveDefeatNotice(battle.DefeatPenaltyCap);
-        if (DrawConfirmationActions("Forfeit", PokemonRed, busy)) { ImGui.CloseCurrentPopup(); Run(() => ChooseBattle("forfeit"), "Forfeiting the battle..."); }
+        var blocked = busy || (battle is { } current && BattleActionRetryNotice(current) is not null);
+        if (DrawConfirmationActions("Forfeit", PokemonRed, blocked)) { ImGui.CloseCurrentPopup(); Run(() => ChooseBattle("forfeit"), "Forfeiting the battle..."); }
         EndConfirmationModal();
     }
-    private async Task StartLeague(string[] ids)
+    private async Task StartLeague(string[] ids, bool rematch, string circuitId)
     {
-        ApplyCheckpointBattle(await InSession(plugin.Api.StartLeague(ids, leagueRematch, circuitId: leagueEntryCircuitId)));
+        ApplyCheckpointBattle(await InSession(plugin.Api.StartLeague(ids, rematch, circuitId: circuitId)));
         SetStatus("League run saved. Choose your action.");
     }
     private async Task NextLeague()

@@ -30,9 +30,10 @@ public sealed partial class MainWindow
     private StoragePicker CreateStoragePicker(StoragePickerMode mode, string? activityId, PokemonDto? pokemon, FriendDenInviteDto? raidInvite = null, int minimumLevel = 0)
     {
         ObserveStorageOwner();
-        var browser = new PokemonStorageBrowser(DrawPokemonIconAt, DrawStoragePokemonDetails, GetPokemonAlerts,
+        var browser = new PokemonStorageBrowser(DrawStoragePortraitAt, DrawStoragePokemonDetails, GetPokemonAlerts,
             () => CollectionEditRestriction, compact: true)
         {
+            ItemLabel = TradingItemName,
             Restriction = mode == StoragePickerMode.Raid
                 ? candidate => RaidPokemonRestriction(candidate, minimumLevel)
                 : TradeOfferRestriction,
@@ -104,7 +105,7 @@ public sealed partial class MainWindow
         }
         if (picker.RaidInvite is { } invite)
         {
-            if (invite.ExpiresAt <= DateTimeOffset.UtcNow) return "This den invitation expired.";
+            if (invite.ExpiresAt <= ServerNow) return "This den invitation expired.";
             if (CollectionEditRestriction is not null) return "Finish your current activity before joining.";
         }
         return picker.Browser.Restriction!(picker.Browser.Selected);

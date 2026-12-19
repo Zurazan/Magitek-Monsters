@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Net.Http;
 using System.Numerics;
 using System.Text.Json;
 using System.Threading;
@@ -32,20 +34,21 @@ public sealed partial class MainWindow : Window, IDisposable
     private EvolutionEnvironment? evolutionEnvironment;
     private string evolutionEnvironmentLabel = string.Empty;
     private DateTimeOffset nextEnvironmentReadAt = DateTimeOffset.MinValue;
-    private readonly SearchCooldown searchCooldown = new();
     private TrainerSnapshotDto? trainerState;
     private TrainerSnapshotDto? trainer
     {
         get => trainerState;
         set
         {
-            if (trainerState?.User.Id != value?.User.Id) { searchCooldown.Observe(0); giftPage = 0; headerFeedback.Clear(); ResetTrainerProfiles(); ResetEvTrainingPlanner(); ResetTeamAnalysis(); ResetCollectionWishlist(); ResetStorageSearches(); ResetBattleLog(); ResetRegionalLeagues(); ResetFrontierDesk(); ResetMartCatalog(); ResetPokemonBuildCache(); ResetTrading(); ResetFriends(); ResetBrowseCaches(); ResetSanctuaries(); ResetPokemonSummary(); }
+            if (trainerState?.User.Id != value?.User.Id) { ResetAdventure(); walkSearchRetryAt = default; giftPage = 0; headerFeedback.Clear(); ResetTrainerProfiles(); ResetEvTrainingPlanner(); ResetTeamAnalysis(); ResetCollectionWishlist(); ResetStorageSearches(); ResetBattleLog(); ResetRegionalLeagues(); ResetFrontierDesk(); ResetMartCatalog(); ResetPokemonBuildCache(); ResetTrading(); ResetFriends(); ResetBrowseCaches(); ResetSanctuaries(); ResetPokemonSummary(); }
+            else if (value is not null && trainerState is not null)
+                RequestPokedexIfChanged(trainerState.Pokedex, value.Pokedex);
             navigationAlertTrainer = null;
+            cardEditorCache = null;
             trainerState = value;
-            if (value is not null) trainerProfiles.Invalidate(value.User.TrainerId);
+            value?.Pokedex.SetHabitats(researchHabitats);
             if (value is not null && plugin.Api?.SnapshotChangeId(value) is { } change) refreshState.CoverTrainerChange(change);
-            nextGiftRefreshAt = DateTimeOffset.UtcNow.AddSeconds(60);
-            if (value?.SearchCooldown is { } cooldown) searchCooldown.Observe(cooldown.RemainingSeconds);
+            ExtendRetry(ref nextGiftRefreshAt, DateTimeOffset.UtcNow.AddSeconds(60));
         }
     }
     private List<StarterDto> starters = [];
@@ -56,9 +59,16 @@ public sealed partial class MainWindow : Window, IDisposable
     private List<OpponentDto> opponents = [];
     private List<PokedexEntryDto> pokedexCatalog = [];
     private HabitatDto? habitat;
+    private List<ResearchHabitat> researchHabitats = [];
     private BattleSnapshotDto? battle;
+    private EncounterDto? observedEncounter;
+    private DateTimeOffset? encounterRefreshAt;
     private PvpStatusDto? pvpStatus;
     private AuthorizationFlowDto? authorizationFlow;
+    private CancellationTokenSource? authorizationCancellation;
+    private DateTimeOffset? sessionRetryAt;
+    private int sessionRetrySeconds;
+    private bool sessionThrottled;
     private string status = "Ready.";
     private bool statusIsError;
     private bool initialized;
@@ -81,6 +91,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private volatile bool serverPvpRefreshRequested;
     private DateTimeOffset nextBattlePollAt = DateTimeOffset.MinValue;
     private DateTimeOffset nextPvpPollAt = DateTimeOffset.MinValue;
+    private (string? BattleId, DateTimeOffset Until, string? Message) battleActionRetry;
     private DateTimeOffset trainerIdCopiedUntil = DateTimeOffset.MinValue;
     private readonly CancellationTokenSource disposeCancellation = new();
 
@@ -205,8 +216,7 @@ public sealed partial class MainWindow : Window, IDisposable
         PushAccentButtonStyle(accent);
         if (size.X == 0)
         {
-            var visibleLabel = label.Split("##", StringSplitOptions.None)[0];
-            size.X = ImGui.CalcTextSize(visibleLabel).X + ImGui.GetStyle().FramePadding.X * 2;
+            size.X = ImGui.CalcTextSize(label, true).X + ImGui.GetStyle().FramePadding.X * 2;
             if ((ImGui.GetCurrentContext().CurrentWindow.Flags & ImGuiWindowFlags.AlwaysAutoResize) == 0)
                 size.X = Math.Max(1, Math.Min(size.X, ImGui.GetContentRegionAvail().X));
         }
@@ -267,6 +277,8 @@ public sealed partial class MainWindow : Window, IDisposable
 
     public void Dispose()
     {
+        FlushSeen();
+        ClearVictory();
         sessionResponses.Invalidate();
         ResetTrainerProfiles();
         ResetEvTrainingPlanner();
@@ -290,7 +302,10 @@ public sealed partial class MainWindow : Window, IDisposable
     internal void UpdateBackground()
     {
         while (backgroundResults.TryDequeue(out var result)) result();
+        if (seenSaveAt is { } due && DateTimeOffset.UtcNow >= due) FlushSeen();
         ApplyLiveUpdates();
+        PrioritizeBattleUpdates();
+        ObserveAdventure();
         ObserveBattleLogs();
         if (plugin.Api.Update.Required)
         {
@@ -313,47 +328,66 @@ public sealed partial class MainWindow : Window, IDisposable
             initialized = true;
             Run(Initialize, "Connecting to Magitek Monsters...");
         }
-        else if (trainer is null && !busy && (catalogError is not null || catalogRefreshRequested || loadedCatalogGeneration != plugin.Api.Catalogs.Generation)
+        else if (IsOpen && !busy && trainer is null && sessionRetryAt <= DateTimeOffset.UtcNow)
+            Run(LoadSession, "Reconnecting to Magitek Monsters...");
+        else if (trainer is null && sessionRetryAt is null && !busy && (catalogError is not null || catalogRefreshRequested || loadedCatalogGeneration != plugin.Api.Catalogs.Generation)
             && DateTimeOffset.UtcNow >= nextCatalogRetryAt)
         {
             nextCatalogRetryAt = DateTimeOffset.UtcNow.AddSeconds(5);
             Run(() => LoadCatalogs(), "Loading Magitek Monsters game data...");
         }
-        else if (!busy && !backgroundRefreshing && trainer is not null && DateTimeOffset.UtcNow >= backgroundRetryAfter)
+        else if (!busy && !backgroundRefreshing && trainer is not null)
         {
-            if (connectionSyncGeneration != 0 && plugin.Connection.State == ServerConnectionState.Syncing
-                && plugin.Connection.Generation == connectionSyncGeneration)
+            ObserveEncounterExpiry();
+            var now = DateTimeOffset.UtcNow;
+            var syncing = connectionSyncGeneration != 0 && plugin.Connection.State == ServerConnectionState.Syncing
+                && plugin.Connection.Generation == connectionSyncGeneration;
+            if (syncing && CanReadConnectionSync(now))
+            {
                 BackgroundConnectionSync();
-            else if ((catalogRefreshRequested || catalogError is not null || loadedCatalogGeneration != plugin.Api.Catalogs.Generation)
-                && DateTimeOffset.UtcNow >= nextCatalogRetryAt && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
-                BackgroundCatalogs();
-            else if ((raidRefreshRequested || DateTimeOffset.UtcNow >= nextRaidPollAt) && (IsOpen && mainSection == 12 || trainer.ActiveRaidId is not null || raidRoom?.Status is "lobby" or "active"))
+            }
+            else if (ShouldRefreshRaids(now))
             {
                 raidRefreshRequested = false; BackgroundRaids();
             }
-            else if (battle is { Status: "active" } current && (refreshState.TakeBattle(current.Id)
-                || (plugin.Connection.CanInvoke || current.Request is null || current.Request.Wait == true) && DateTimeOffset.UtcNow >= nextBattlePollAt))
+            else if (ShouldRefreshBattle(now))
                 BackgroundBattle();
-            else if (ShouldRefreshPvp(DateTimeOffset.UtcNow))
+            else if (ShouldRefreshPvp(now))
                 BackgroundPvp();
-            else if ((battle?.Status != "active" || battle.LeagueId is not null || battle.FrontierId is not null)
-                && pvpStatus?.Battle?.Status != "active" && refreshState.TakeTrainer())
-            {
-                BackgroundTrainer();
-            }
-            else if (IsOpen && mainSection == 5 && shopRefreshRequested && DateTimeOffset.UtcNow >= shopRetryAfter)
-                BackgroundShop();
-            else if (ShouldRefreshPokedex(DateTimeOffset.UtcNow))
-                BackgroundPokedex();
-            else if (ShouldRefreshTrading(DateTimeOffset.UtcNow))
-                BackgroundTrading();
-            else if (plugin.Connection.State == ServerConnectionState.Connected && (friendsRefreshRequested || friendPages.HasPending || DateTimeOffset.UtcNow >= nextFriendsPollAt))
-                BackgroundFriends();
-            else if (DateTimeOffset.UtcNow >= nextGiftRefreshAt && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
-                BackgroundGifts();
+            else if (!syncing)
+                UpdateBackgroundAccountReads(now);
         }
 
         UpdateNotifications();
+    }
+
+    private void UpdateBackgroundAccountReads(DateTimeOffset now)
+    {
+        if ((catalogRefreshRequested || catalogError is not null || loadedCatalogGeneration != plugin.Api.Catalogs.Generation)
+            && now >= nextCatalogRetryAt && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
+            BackgroundCatalogs();
+        else if ((battle?.Status != "active" || battle.LeagueId is not null || battle.FrontierId is not null)
+            && now >= trainerRetryAfter && pvpStatus?.Battle?.Status != "active" && refreshState.TakeTrainer())
+            BackgroundTrainer();
+        else if (ShouldDismissWalkedPastOffer(now))
+            DismissWalkedPastOffer();
+        else if (IsOpen && mainSection == 5 && shopRefreshRequested && now >= shopRetryAfter)
+            BackgroundShop();
+        else if (nextBattleHelpAt <= now)
+            BackgroundBattleHelp();
+        else if (ShouldRefreshPokedex(now))
+            BackgroundPokedex();
+        else if (ShouldRefreshTrading(now))
+            BackgroundTrading();
+        else if (ShouldRefreshFriends(now))
+            BackgroundFriends();
+        else if (now >= giftRetryAfter && (giftRefreshRequested || now >= nextGiftRefreshAt)
+            && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
+            BackgroundGifts();
+        else if (ShouldRefreshHallPreview(now))
+            BackgroundHallPreview(pvpStatus!.Profile.Season.Id);
+        else if (IsOpen && trainer is { StarterChosen: true } && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
+            RefreshFieldReports();
     }
 
     public override void Draw()
@@ -400,7 +434,7 @@ public sealed partial class MainWindow : Window, IDisposable
         if (ImGui.BeginChild("CompanionNavigation", new Vector2(navigationWidth, bodyHeight), false))
         {
             ImGui.TextColored(CompanionMuted, "JOURNEY");
-            DrawNavigationItem("Adventure", 0, 32 * scale);
+            DrawNavigationItem($"Adventure{NavigationAlert(ActiveReportCount())}", 0, 32 * scale);
             DrawNavigationItem("Trainer Card", 14, 32 * scale);
             DrawNavigationItem($"Party {trainer.Party.Count}/6{NavigationAlert(partyAlerts)}", 1, 32 * scale);
             DrawNavigationItem($"PC Storage{NavigationAlert(storageAlerts)}", 2, 32 * scale);
@@ -412,6 +446,7 @@ public sealed partial class MainWindow : Window, IDisposable
             DrawNavigationItem("Cooperative Dens", 12, 32 * scale);
             DrawNavigationItem("Sanctuaries", 9, 32 * scale);
             DrawNavigationItem("Online Battles", 4, 32 * scale);
+            DrawNavigationItem("Leaderboards", 18, 32 * scale);
             ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
             ImGui.TextColored(CompanionMuted, "COLLECTION");
             DrawNavigationItem("Poké Mart", 5, 32 * scale);
@@ -433,9 +468,9 @@ public sealed partial class MainWindow : Window, IDisposable
             || mainSection == 9 && battle?.Kind == "trainer" && battle.OpponentId.StartsWith("legendary-", StringComparison.Ordinal)
             || mainSection == 10 && battle is { Kind: "trainer", OpponentId: "legendary-zarude" };
         if (ImGui.BeginChild("CompanionPage", new Vector2(Math.Max(1, available.X - navigationWidth - gap), bodyHeight), false,
-                consoleVisible || mainSection is 4 or 17 || mainSection == 12 && raidRoom?.Status == "active" ? FixedBattlePanel : ImGuiWindowFlags.None))
+                consoleVisible || mainSection == 17 || mainSection == 12 && raidRoom?.Status == "active" ? FixedBattlePanel : ImGuiWindowFlags.None))
         {
-            switch (mainSection)
+            if (!ReturnToPokedex()) switch (mainSection)
             {
                 case 0: DrawAdventure(); break;
                 case 1: DrawCompanionParty(); break;
@@ -443,7 +478,14 @@ public sealed partial class MainWindow : Window, IDisposable
                 case 3: DrawPve(); break;
                 case 4: DrawPvp(); break;
                 case 5: DrawShop(); break;
-                case 6: DrawCompanionPokedex(); break;
+                case 6:
+                    DrawCompanionPokedex();
+                    if (pokedexReturnSection is not null)
+                    {
+                        pokedexReturnScroll = ImGui.GetScrollY();
+                        ImGui.SetScrollY(0);
+                    }
+                    break;
                 case 7: DrawCollectionGoals(); break;
                 case 8: DrawFrontier(); break;
                 case 9: DrawLegendary(); break;
@@ -454,12 +496,14 @@ public sealed partial class MainWindow : Window, IDisposable
                 case 14: DrawTrainerCard(); break;
                 case 16: DrawTrading(); break;
                 case 17: DrawFriends(); break;
+                case 18: DrawLeaderboards(); break;
                 default: mainSection = 0; DrawAdventure(); break;
             }
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();
         if (mainSection != 2) previewBoxSkinId = null;
+        if (mainSection != 1) partyMenu = PartyMenu.Browse;
         DrawPokemonSummary();
         DrawFriendPicker();
     }
@@ -480,7 +524,9 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (!selected && section == 4 && pvpStatus is not null) serverPvpRefreshRequested = true;
             if (!selected && section == 12 && raidBoard is null) raidRefreshRequested = true;
-            if (!selected && section == 8) OpenFrontier();
+            if (!selected && section == 13) giftRefreshRequested = true;
+            if (!selected && section == 18) OpenLeaderboard();
+            else if (!selected && section == 8) OpenFrontier();
             else mainSection = section;
         }
         ImGui.PopStyleVar();
@@ -534,15 +580,23 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.TextWrapped("Your game data lives on the official service. This computer stores only your protected session token.");
         ImGui.Spacing();
         ImGui.BeginDisabled(busy || authorizationFlow is not null);
+        if (sessionRetryAt is { } retry)
+        {
+            ImGui.TextWrapped($"Retrying your saved login in {Math.Max(0, Math.Ceiling((retry - DateTimeOffset.UtcNow).TotalSeconds))}s.");
+            if (!sessionThrottled && DrawAccentButton("Retry connection", new Vector2(190, 36) * CompanionScale, CompanionAccent))
+                Run(LoadSession, "Reconnecting to Magitek Monsters...");
+        }
         if (DrawAccentButton("Sign in with XIVAuth", new Vector2(190, 36) * CompanionScale, CompanionAccent))
-            Run(StartXivAuth, "Starting XIVAuth login...");
+            Run(() => StartXivAuth(url => Util.OpenLink(url)), "Starting XIVAuth login...");
         ImGui.EndDisabled();
-        if (authorizationFlow is not null)
+        if (authorizationFlow is { } flow)
         {
             ImGui.Spacing();
             ImGui.TextWrapped("Choose a verified FFXIV character on XIVAuth. Waiting for the server callback.");
             if (DrawAccentButton("Open authorization page again", Vector2.Zero, CompanionAccent))
-                Util.OpenLink(authorizationFlow.AuthorizationUrl);
+                Util.OpenLink(flow.AuthorizationUrl);
+            if (DrawAccentButton("Cancel sign-in", Vector2.Zero, CompanionMuted))
+                CancelXivAuth();
         }
         ImGui.Spacing();
         ImGui.PushStyleColor(ImGuiCol.Text, statusIsError ? PokemonRed : CompanionMuted);
@@ -579,7 +633,7 @@ public sealed partial class MainWindow : Window, IDisposable
         var pokemon = encounter.Pokemon;
         var name = pokemon.Shiny ? $"★ {pokemon.DisplaySpecies}" : pokemon.DisplaySpecies;
         ImGui.TextColored(pokemon.Shiny ? new Vector4(1f, 0.75f, 0.15f, 1f) : Vector4.One, $"A wild {name} appeared!");
-        DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(256, 256));
+        DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(256, 256), pokemon.Gender);
         ImGui.SameLine();
         ImGui.BeginGroup();
         ImGui.Text($"Level {pokemon.Level}");
@@ -636,7 +690,6 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
-        trainer.PvpProfile = pvpStatus.Profile;
         var profile = pvpStatus.Profile;
         var season = profile.Season;
         if (pvpStatus.Battle is not null)
@@ -644,9 +697,15 @@ public sealed partial class MainWindow : Window, IDisposable
             DrawBattleConsole(pvpStatus.Battle, true);
             return;
         }
-        DrawOnlineLobbyHeader(profile);
+        if (hallOpen && pvpStatus.State != "queued")
+        {
+            if (ImGui.BeginChild("RankedHall", Vector2.Zero, false)) DrawRankedHall();
+            ImGui.EndChild();
+            return;
+        }
         if (pvpStatus.State == "queued")
         {
+            DrawStadiumBanner(profile, pvpStatus.QueuedMode == "ranked" ? 1 : 0);
             var queuedFormat = season.Formats.FirstOrDefault(format => format.Id == pvpStatus.QueuedFormatId);
             OnlineText($"SEARCHING / {pvpStatus.QueuedMode?.ToUpperInvariant()} / {queuedFormat?.Name}", PokemonYellow);
             ImGui.TextWrapped("Your selected team is locked on the server while matchmaking searches for another connected Trainer.");
@@ -656,7 +715,7 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
-        DrawOnlineLobby(season);
+        DrawOnlineLobby(profile);
     }
 
     private void DrawShop()
@@ -724,13 +783,13 @@ public sealed partial class MainWindow : Window, IDisposable
         draw.AddRectFilled(min, min + size, ImGui.GetColorU32(selected ? new Vector4(0.14f, 0.17f, 0.22f, 1) : CompanionSurface), 4 * scale);
         if (hovered) draw.AddRect(min - Vector2.One, min + size + Vector2.One, ImGui.GetColorU32(CompanionAccent with { W = 0.2f }), 4 * scale, ImDrawFlags.None, 4 * scale);
         if (selected || hovered) draw.AddRect(min, min + size, ImGui.GetColorU32(border), 4 * scale);
-        DrawOnboardingText(min, size.X, 8 * scale, $"#{entry.DexNumber:0000}", CompanionMuted, scale);
+        DrawOnboardingText(min, size.X, 8 * scale, entry.DexNumber > 0 ? $"#{entry.DexNumber:0000}" : "#????", CompanionMuted, scale);
         if (registered)
         {
             var after = ImGui.GetCursorScreenPos();
             var portrait = Math.Max(1, Math.Min(78 * scale, size.X - 16 * scale));
             ImGui.SetCursorScreenPos(min + new Vector2((size.X - portrait) / 2, 26 * scale));
-            DrawPokemonIcon(entry.Species, false, new Vector2(portrait));
+            DrawPokemonImage(entry.Species, false, new Vector2(portrait));
             ImGui.SetCursorScreenPos(after);
             DrawOnboardingText(min, size.X, 112 * scale, entry.Species, ImGui.GetStyle().Colors[(int)ImGuiCol.Text], scale);
             DrawOnboardingText(min, size.X, 134 * scale, selected ? "Selected" : "Registered", selected ? CompanionAccent : CompanionMuted, scale);
@@ -744,118 +803,44 @@ public sealed partial class MainWindow : Window, IDisposable
     }
 
 
-    private void DrawReadyEvolutionActions(PokemonDto pokemon)
+    private List<ShopItemDto>? indexedCatalog;
+    private Dictionary<string, ShopItemDto>? itemsById;
+
+    private ShopItemDto? CatalogItem(string? itemId)
     {
-        if (trainer is null) return;
-        foreach (var evolution in GetEvolutionOptions(pokemon.Id))
+        if (string.IsNullOrEmpty(itemId)) return null;
+        if (itemsById is null || !ReferenceEquals(indexedCatalog, itemCatalog) || itemsById.Count != itemCatalog.Count)
         {
-            if (!evolution.Ready) continue;
-            ImGui.Spacing();
-            ImGui.TextColored(CompanionAccent, "Evolution available");
-            DrawEvolutionButton(pokemon, evolution);
-            ImGui.TextWrapped(evolution.Requirement);
+            itemsById = itemCatalog.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            indexedCatalog = itemCatalog;
         }
+        return itemsById.GetValueOrDefault(itemId);
     }
 
-
-    private void DrawMoveRelearner(PokemonDto pokemon, bool expanded = false)
-    {
-        if (!expanded && !ImGui.TreeNode($"Move Relearner  ({pokemon.RelearnableMoves.Count})##Relearn{pokemon.Id}"))
-            return;
-        if (pokemon.RelearnableMoves.Count == 0)
-        {
-            ImGui.TextWrapped("No earlier level-up moves are currently available.");
-            if (!expanded) ImGui.TreePop();
-            return;
-        }
-
-        ImGui.TextWrapped("Relearn any level-up move this Pokémon has already unlocked.");
-        foreach (var move in pokemon.RelearnableMoves)
-        {
-            var review = ImGui.TreeNode($"{move}##ChooseRelearn{pokemon.Id}{move}");
-            DrawBattleMoveTooltip(move);
-            if (!review) continue;
-            DrawLearningMoveDetails(move);
-            if (pokemon.Moves.Count < 4)
-            {
-                if (DrawAccentButton($"Relearn {move}##Relearn{pokemon.Id}{move}", Vector2.Zero, PokemonBlue))
-                    Run(() => RelearnMove(pokemon.Id, move, null), $"Relearning {move}...");
-                ImGui.TreePop();
-                continue;
-            }
-
-            ImGui.TextDisabled("Choose a move to forget");
-            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-            for (var index = 0; index < pokemon.Moves.Count; index++)
-            {
-                var knownMove = pokemon.Moves[index];
-                if (index > 0) SameLineIfFits(knownMove, right);
-                if (DrawAccentSmallButton($"{knownMove}##RelearnForget{pokemon.Id}{move}{knownMove}", PokemonOrange))
-                    Run(() => RelearnMove(pokemon.Id, move, knownMove), $"Relearning {move}...");
-                DrawBattleMoveTooltip(knownMove);
-            }
-            ImGui.TreePop();
-        }
-        if (!expanded) ImGui.TreePop();
-    }
-
-    private void DrawRareCandyTraining(PokemonDto pokemon)
-    {
-        var rareCandies = InventoryCount("rarecandy");
-        if (rareCandies <= 0)
-        {
-            ImGui.TextDisabled("No Rare Candy in your Bag.");
-            return;
-        }
-
-        ImGui.Spacing();
-        if (pokemon.Level >= 100)
-        {
-            ImGui.TextDisabled($"Rare Candy ×{rareCandies}  •  Maximum level reached");
-            return;
-        }
-        if (DrawAccentButton($"Use Rare Candy  ×{rareCandies}##RareCandy{pokemon.Id}", Vector2.Zero, PokemonBlue))
-            Run(() => UseRareCandy(pokemon.Id), $"Raising {pokemon.Nickname} to level {pokemon.Level + 1}...");
-        ImGui.TextDisabled($"Lv. {pokemon.Level} → {pokemon.Level + 1}");
-    }
-
-    private void DrawPokemonImage(string species, bool shiny, Vector2 size)
-    {
-        DrawFrontSprite(species, shiny, size);
-        DrawAlcremieBadge(species, size);
-    }
-
-    private void DrawPokemonBattleImage(string species, bool shiny, Vector2 size)
-    {
-        if (GetBattleSprite(species, shiny) is { } sprite) DrawFittedSprite(sprite.Texture, sprite.Region, size);
-        else ImGui.Dummy(size);
-    }
-
-    private void DrawPokemonIcon(string species, bool shiny, Vector2 size)
-    {
-        DrawFrontSprite(species, shiny, size);
-        DrawAlcremieBadge(species, size);
-    }
+    private string ItemIconId(string itemId) => CatalogItem(itemId)?.IconId is { Length: > 0 } icon ? icon : itemId;
 
     private void DrawItemImage(string itemId, Vector2 size)
     {
+        var hasArtwork = DrawItemImageAt(itemId, ImGui.GetCursorScreenPos(), size);
+        ImGui.Dummy(size);
+        if (!hasArtwork && ImGui.IsItemHovered()) ImGui.SetTooltip("Item artwork is not available in the asset pack.");
+    }
+
+    private bool DrawItemImageAt(string itemId, Vector2 pos, Vector2 size)
+    {
+        var key = itemId.StartsWith("tm-", StringComparison.Ordinal) || itemId.StartsWith("tutor-", StringComparison.Ordinal)
+            ? ItemIconId(itemId) : itemId;
+        if (EmeraldUi.Draw("item/" + key, pos, size)) return true;
         var path = ItemArtworkPath(itemId);
-        if (path.Length == 0)
-        {
-            ImGui.Dummy(size);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Item artwork is not available in the asset pack.");
-            return;
-        }
+        if (path.Length == 0) return false;
         var texture = Plugin.TextureProvider.GetFromFile(path).GetWrapOrDefault();
-        if (texture is not null)
-            ImGui.Image(texture.Handle, size);
-        else
-            ImGui.Dummy(size);
+        if (texture is not null) ImGui.GetWindowDrawList().AddImage(texture.Handle, pos, pos + size);
+        return true;
     }
 
     private string ItemArtworkPath(string itemId)
     {
-        var iconId = plugin.Assets.HasItem(itemId) ? itemId : itemCatalog.FirstOrDefault(item => item.Id == itemId)?.IconId ?? itemId;
+        var iconId = plugin.Assets.HasItem(itemId) ? itemId : ItemIconId(itemId);
         return plugin.Assets.Item(iconId);
     }
 
@@ -876,25 +861,48 @@ public sealed partial class MainWindow : Window, IDisposable
     private async Task Initialize()
     {
         await InSession(LoadCatalogs(false));
+        await LoadSession();
+    }
 
-        if (plugin.Api.HasSession)
+    private async Task LoadSession()
+    {
+        sessionRetryAt = null;
+        if (!plugin.Api.HasSession)
         {
-            try
-            {
-                trainer = await InSession(plugin.Api.GetMe());
-                await InSession(MigrateTrainerCard());
-                await InSession(LoadPokedexCatalog());
-                plugin.Connection.Start();
-            }
-            catch (ApiException exception) when (exception.StatusCode == 401)
-            {
-                plugin.Api.Logout();
-                trainer = null;
-            }
+            sessionRetrySeconds = 0;
+            SetStatus("Log in to begin.", quiet: true);
+            return;
+        }
+        try
+        {
+            plugin.Connection.Start();
+            var readyGeneration = await InSession(plugin.Connection.WaitForSync(TimeSpan.FromMilliseconds(750), disposeCancellation.Token));
+            var snapshot = await InSession(plugin.Api.GetMe(disposeCancellation.Token));
+            trainer = snapshot;
+            if (readyGeneration is { } generation) CompleteInitialSync(generation, snapshot);
+            sessionRetrySeconds = 0;
+            if (battleHelp is null) nextBattleHelpAt ??= DateTimeOffset.MinValue;
+            RequestPokedexRefresh();
+            await InSession(MigrateTrainerCard());
+        }
+        catch (ApiException exception) when (exception.StatusCode == 401)
+        {
+            Disconnect(false);
+            return;
+        }
+        catch (Exception error) when (trainer is null && !disposeCancellation.IsCancellationRequested
+            && error is not StaleSessionException && error is (HttpRequestException or OperationCanceledException or JsonException
+                or ApiException { StatusCode: 408 or 429 or >= 500 }))
+        {
+            sessionThrottled = error is ApiException { RetryAfterSeconds: not null } or ApiException { StatusCode: 429 };
+            sessionRetrySeconds = Math.Clamp(sessionRetrySeconds * 2, 5, 60);
+            sessionRetryAt = ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, error, sessionRetrySeconds);
+            SetStatus(error.Message, true);
+            return;
         }
 
         if (catalogError is null)
-            SetStatus(trainer is null ? "Log in to begin." : "Trainer data loaded.", quiet: true);
+            SetStatus("Trainer data loaded.", quiet: true);
         else
             SetStatus("Connected. Retrying unavailable game data automatically.", true);
     }
@@ -912,23 +920,16 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             catalogError = exception.Message;
             RetryCatalogs();
+            ExtendRetry(ref nextCatalogRetryAt, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, exception, 5));
             Plugin.Log.Warning(exception, "Magitek Monsters catalog loading was incomplete");
         }
     }
 
-    private async Task LoadPokedexCatalog()
+    private (uint Territory, ClientLanguage Language, TerritoryContextInfo Value)? lastTerritory;
+    private TerritoryContextInfo CurrentTerritoryContext(uint territoryId)
     {
-        await InSession(LoadBattleHelp());
-        var catalog = await InSession(plugin.Api.GetPokedexCatalog(disposeCancellation.Token));
-        if (!plugin.Api.Catalogs.TryApply([catalog], () => pokedexCatalog = catalog.Pokemon)) { RetryCatalogs(); return; }
-        if (selectedPokedexSpecies is not null
-            && !pokedexCatalog.Any(entry => entry.Registered
-                && entry.Species.Equals(selectedPokedexSpecies, StringComparison.OrdinalIgnoreCase)))
-            selectedPokedexSpecies = null;
-    }
-
-    private static TerritoryContextInfo CurrentTerritoryContext(uint territoryId)
-    {
+        var language = Plugin.ClientState.ClientLanguage;
+        if (lastTerritory is { } cached && cached.Territory == territoryId && cached.Language == language) return cached.Value;
         var localizedName = $"Territory #{territoryId}";
         var englishName = string.Empty;
         var regionName = string.Empty;
@@ -961,9 +962,10 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             // Some territories have no place-name row.
         }
-        if (string.IsNullOrWhiteSpace(englishName))
-            englishName = localizedName;
-        return new TerritoryContextInfo(localizedName, englishName, regionName, zoneName);
+        var result = new TerritoryContextInfo(localizedName, string.IsNullOrWhiteSpace(englishName) ? localizedName : englishName, regionName, zoneName);
+        if (englishName.Length > 0 && !localizedName.StartsWith("Territory #", StringComparison.Ordinal))
+            lastTerritory = (territoryId, language, result);
+        return result;
     }
 
     private readonly record struct TerritoryContextInfo(
@@ -972,48 +974,82 @@ public sealed partial class MainWindow : Window, IDisposable
         string RegionName,
         string ZoneName);
 
-    private async Task StartXivAuth()
+    private void CancelXivAuth()
     {
-        authorizationFlow = await InSession(plugin.Api.StartXivAuth(disposeCancellation.Token));
-        Util.OpenLink(authorizationFlow.AuthorizationUrl);
-        SetStatus("Waiting for the XIVAuth callback...");
+        try { authorizationCancellation?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 
-        var expiresAt = DateTimeOffset.TryParse(authorizationFlow.ExpiresAt, out var parsed)
-            ? parsed
-            : DateTimeOffset.UtcNow.AddMinutes(10);
-        while (DateTimeOffset.UtcNow < expiresAt)
+    private async Task StartXivAuth(Action<string> openLink)
+    {
+        sessionRetryAt = null;
+        sessionRetrySeconds = 0;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(disposeCancellation.Token);
+        var token = cancellation.Token;
+        var flow = await InSession(plugin.Api.StartXivAuth(token));
+        authorizationFlow = flow;
+        authorizationCancellation = cancellation;
+        try
         {
-            await InSession(Task.Delay(TimeSpan.FromSeconds(2), disposeCancellation.Token));
-            var result = await InSession(plugin.Api.PollXivAuth(authorizationFlow.LoginId, disposeCancellation.Token));
-            if (result.Status == "complete" && result.Session is not null)
+            openLink(flow.AuthorizationUrl);
+            SetStatus("Waiting for the XIVAuth callback...");
+            var expiresAt = DateTimeOffset.TryParse(flow.ExpiresAt, out var parsed) ? parsed : ServerNow.AddMinutes(10);
+            var delay = TimeSpan.FromSeconds(2);
+            var retrySeconds = 2;
+            while (true)
             {
+                var remaining = expiresAt - ServerNow;
+                if (remaining <= TimeSpan.Zero) break;
+                await InSession(Task.Delay(delay < remaining ? delay : remaining, token));
+                if (delay >= remaining || ServerNow >= expiresAt) break;
+                AuthorizationPollDto result;
+                try { result = await InSession(plugin.Api.PollXivAuth(flow.LoginId, token)); }
+                catch (Exception error) when (!token.IsCancellationRequested && error is not StaleSessionException
+                    && error is (HttpRequestException or OperationCanceledException or JsonException or ApiException { StatusCode: 408 or 429 or >= 500 }))
+                {
+                    var now = ServerNow;
+                    delay = ApiRetry.BackgroundRetryAt(now, error, retrySeconds) - now;
+                    retrySeconds = Math.Min(30, retrySeconds * 2);
+                    SetStatus("Could not check XIVAuth sign-in. Retrying...");
+                    continue;
+                }
+                token.ThrowIfCancellationRequested();
+                if (retrySeconds != 2) SetStatus("Waiting for the XIVAuth callback...");
+                retrySeconds = 2;
+                if (result.Status == "failed")
+                    throw new ApiException(0, result.Message ?? "XIVAuth login could not be completed.");
+                if (result.Status != "complete" || result.Session is null)
+                {
+                    delay = TimeSpan.FromSeconds(Math.Clamp(result.RetryAfterSeconds, 2, 3600));
+                    continue;
+                }
                 plugin.Api.SaveSession(result.Session);
-                sessionResponses.Invalidate();
-                ResetTrainerProfiles();
-                ResetEvTrainingPlanner();
-                ResetTeamAnalysis();
-                ResetCollectionWishlist();
-                ResetStorageSearches();
-                ResetBattleLog();
-                plugin.Connection.Start();
                 authorizationFlow = null;
-                trainer = await InSession(plugin.Api.GetMe());
-                await InSession(MigrateTrainerCard());
-                await InSession(LoadPokedexCatalog());
-                SetStatus("XIVAuth character login complete.");
+                authorizationCancellation = null;
+                sessionResponses.Invalidate();
+                await LoadSession();
                 return;
             }
-            if (result.Status == "failed")
-                throw new ApiException(0, result.Message ?? "XIVAuth login could not be completed.");
+            throw new ApiException(0, "The XIVAuth login request expired.");
         }
-        authorizationFlow = null;
-        throw new ApiException(0, "The XIVAuth login request expired.");
+        catch (OperationCanceledException) when (token.IsCancellationRequested && !disposeCancellation.IsCancellationRequested
+            && ReferenceEquals(authorizationFlow, flow))
+        {
+            SetStatus("Sign-in cancelled.", quiet: true);
+        }
+        finally
+        {
+            if (ReferenceEquals(authorizationFlow, flow))
+            {
+                authorizationFlow = null;
+                authorizationCancellation = null;
+            }
+        }
     }
 
     private async Task ChooseStarter(string species)
     {
         trainer = await InSession(plugin.Api.SelectStarter(species));
-        await InSession(LoadPokedexCatalog());
         SetStatus($"{species} joined your party!");
     }
 
@@ -1024,19 +1060,51 @@ public sealed partial class MainWindow : Window, IDisposable
         if (ApplyHabitat(territoryId, next)) SetStatus($"Surveyed {next.Name}.");
     }
 
-    private async Task Search(uint territoryId, TerritoryContextInfo context, string? target)
+    private Task OpenEncounter(EncounterDto encounter, bool fromEvent = false)
     {
-        var encounter = await InSession(plugin.Api.Search(
-            territoryId, context.LocalizedName, context.EnglishName, context.RegionName, context.ZoneName, target));
-        trainer!.ActiveEncounter = encounter;
+        var initial = encounter.InitialBattle;
+        encounter.InitialBattle = null;
+        if (initial is not { Status: "active", Kind: "wild" } || initial.Id != encounter.Id)
+            return ResumeWildBattle(encounter.Id, fromEvent);
+        ShowWildBattle(initial, fromEvent);
+        return Task.CompletedTask;
+    }
+
+    private bool InCaptureBattle(EncounterDto encounter) =>
+        battle is { Kind: "wild", Status: "active" } && battle.Id == encounter.Id;
+
+    private void ObserveEncounterExpiry()
+    {
+        var encounter = trainer?.ActiveEncounter;
+        if (!ReferenceEquals(observedEncounter, encounter))
+        {
+            encounterRefreshAt = DateTimeOffset.TryParse(encounter?.ExpiresAt, out var expires) ? expires : null;
+            if (encounter is not null && observedEncounter?.Id == encounter.Id && encounterRefreshAt <= ServerNow)
+                encounterRefreshAt = ServerNow.AddSeconds(10);
+            observedEncounter = encounter;
+        }
+        if (encounterRefreshAt is not { } due || encounter is null || InCaptureBattle(encounter) || ServerNow < due) return;
+        encounterRefreshAt = null;
         refreshState.Trainer();
-        await InSession(ResumeWildBattle(encounter.Id));
-        SetStatus(encounter.Pokemon.Shiny ? $"A shiny {encounter.Pokemon.Species} appeared!" : $"A wild {encounter.Pokemon.Species} appeared!");
     }
 
     private async Task ResumeWildBattle(string encounterId, bool fromEvent = false)
     {
-        ApplyBattleResponse(await InSession(plugin.Api.StartWildBattle(encounterId)));
+        try { ShowWildBattle(await InSession(plugin.Api.StartWildBattle(encounterId)), fromEvent); }
+        catch (ApiException error) when (error.Code is "encounter_ended" or "encounter_not_found")
+        {
+            if (trainer?.ActiveEncounter is { } encounter && encounter.Id == encounterId)
+            {
+                if (!InCaptureBattle(encounter)) trainer.ActiveEncounter = null;
+                refreshState.Trainer();
+            }
+            throw;
+        }
+    }
+
+    private void ShowWildBattle(BattleSnapshotDto snapshot, bool fromEvent)
+    {
+        ApplyBattleResponse(snapshot);
         if (fromEvent && battle is not null) eventBattleId = battle.Id;
         nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         SetStatus("Wild battle ready. Choose your action.");
@@ -1054,17 +1122,10 @@ public sealed partial class MainWindow : Window, IDisposable
         SetStatus($"{nickname} was released.");
     }
 
-    private async Task ReorderPokemon(string pokemonId, int partySlot)
+    private async Task UseTrainingItem(string pokemonId, string itemId, string? stat, int quantity = 1, int? targetIv = null)
     {
-        trainer = await InSession(plugin.Api.MovePokemon(pokemonId, "party", partySlot));
-        var lead = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).FirstOrDefault();
-        SetStatus(lead is null ? "Party order updated." : $"Party order updated. {lead.Nickname} will lead.");
-    }
-
-    private async Task UseTrainingItem(string pokemonId, string itemId, string? stat, int quantity = 1)
-    {
-        trainer = await InSession(plugin.Api.UseTrainingItem(pokemonId, itemId, stat, quantity));
-        SetStatus($"Used {quantity} x {itemCatalog.FirstOrDefault(item => item.Id == itemId)?.Name ?? itemId}.");
+        trainer = await InSession(plugin.Api.UseTrainingItem(pokemonId, itemId, stat, quantity, targetIv));
+        SetStatus($"Used {quantity} x {CatalogItem(itemId)?.Name ?? itemId}.");
     }
 
     private async Task UseRareCandy(string pokemonId)
@@ -1078,7 +1139,6 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         (evolutionEnvironment, evolutionEnvironmentLabel) = EvolutionEnvironment.Read(CurrentEvolutionTheme);
         var next = await InSession(plugin.Api.EvolvePokemon(pokemonId, targetSpecies, evolutionEnvironment));
-        RequestPokedexIfChanged(trainer?.Pokedex, next.Pokedex);
         trainer = next;
         var evolved = trainer.Party.Concat(trainer.Storage).FirstOrDefault(entry => entry.Id == pokemonId);
         SetStatus(evolved is null ? $"Evolution into {targetSpecies} complete!" : $"Congratulations! Your Pokémon evolved into {evolved.Species}!");
@@ -1088,7 +1148,7 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         trainer = await InSession(plugin.Api.SetHeldItem(pokemonId, itemId));
         var pokemon = trainer.Party.Concat(trainer.Storage).FirstOrDefault(entry => entry.Id == pokemonId);
-        var item = itemId is null ? null : itemCatalog.FirstOrDefault(entry => entry.Id == itemId);
+        var item = CatalogItem(itemId);
         SetStatus(itemId is null
             ? $"{pokemon?.Nickname ?? "Pokémon"} is no longer holding an item."
             : $"{pokemon?.Nickname ?? "Pokémon"} is now holding {item?.Name ?? itemId}.");
@@ -1116,16 +1176,20 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async Task ChooseBattle(string choice)
     {
-        if (battle is null)
-            return;
+        if (battle is not { } current || BattleActionRetryNotice(current) is not null) return;
         battleMoveEffects?.Skip();
         try
         {
-            ApplyBattleResponse(await InSession(plugin.Api.ChooseBattleAction(battle.Id, choice, battle.Revision)), choice);
+            ApplyBattleResponse(await InSession(plugin.Api.ChooseBattleAction(current.Id, choice, current.Revision)), choice);
+        }
+        catch (ApiException error) when (error is { StatusCode: 503, Code: "server_busy" })
+        {
+            DelayBattleAction(current, error);
+            return;
         }
         catch (ApiException exception) when (exception.StatusCode == 409)
         {
-            ApplyBattleResponse(await InSession(plugin.Api.GetBattle(battle.Id)));
+            ApplyBattleResponse(await InSession(plugin.Api.GetBattle(current.Id)));
             refreshState.Trainer();
             throw;
         }
@@ -1138,21 +1202,11 @@ public sealed partial class MainWindow : Window, IDisposable
     }
 
 
-    private async Task RefreshPvp()
+    [MemberNotNull(nameof(pvpStatus))]
+    private void ApplyPvpStatus(PvpStatusDto next)
     {
-        pvpStatus = await InSession(plugin.Api.GetPvpStatus());
-        if (trainer is not null)
-            trainer.PvpProfile = pvpStatus.Profile;
-        nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(pvpStatus.State == "idle" && pvpStatus.Challenges.Count == 0 ? IdlePvpPollSeconds
-            : pvpStatus.State == "queued" ? 2 : 1);
-        if (pvpStatus.State == "battle" && pvpStatus.Battle?.Status != "active")
-            SetStatus($"PvP match ended: {pvpStatus.Battle?.Status ?? "complete"}.");
-        else if (pvpStatus.State == "battle" && pvpStatus.Battle?.Request is not null && pvpStatus.Battle.Request.Wait != true)
-            SetStatus("PvP match ready. Choose your action.");
-        else if (pvpStatus.State == "queued")
-            SetStatus("Searching for another Trainer...");
-        else
-            SetStatus("PvP status synchronized.", quiet: true);
+        pvpStatus = next;
+        if (trainer is not null) trainer.PvpProfile = next.Profile;
     }
 
     private async Task JoinPvpQueue()
@@ -1161,8 +1215,7 @@ public sealed partial class MainWindow : Window, IDisposable
         pvpTeamError = string.Empty;
         try
         {
-            pvpStatus = await InSession(plugin.Api.JoinPvpQueue(mode, selectedPvpFormat,
-                SelectedOnlineTeam()));
+            ApplyPvpStatus(await InSession(plugin.Api.JoinPvpQueue(mode, selectedPvpFormat, SelectedOnlineTeam())));
         }
         catch (ApiException exception) when (exception.StatusCode == 400)
         {
@@ -1170,51 +1223,79 @@ public sealed partial class MainWindow : Window, IDisposable
             SetStatus("Team rejected. See the validation details in Online Battles.", true);
             return;
         }
-        if (trainer is not null)
-            trainer.PvpProfile = pvpStatus.Profile;
         nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         SetStatus(pvpStatus.State == "battle" ? "Opponent found. The PvP match is starting!" : $"Joined the {mode} queue.");
     }
 
     private async Task LeavePvpQueue()
     {
-        pvpStatus = await InSession(plugin.Api.LeavePvpQueue());
+        ApplyPvpStatus(await InSession(plugin.Api.LeavePvpQueue()));
         SetStatus("Left the PvP queue.");
     }
 
     private async Task ChoosePvpBattle(string choice)
     {
-        if (pvpStatus?.Battle is null)
-            return;
-        battleMoveEffects?.Skip();
-        try { pvpStatus.Battle = await InSession(plugin.Api.ChoosePvpBattleAction(pvpStatus.Battle.Id, choice, revision: pvpStatus.Battle.Revision)); }
+        if (pvpStatus?.Battle is not { } current) return;
+        BattleSnapshotDto? next;
+        try { next = await SendPvpBattleAction(current, choice); }
         catch (ApiException error) when (error.Code == "stale_battle_choice" || choice == "undo"
             && error.Code is "choice_no_longer_editable" or "battle_ended" or "pvp_settlement_pending")
         {
-            pvpStatus.Battle = await InSession(plugin.Api.GetPvpBattle(pvpStatus.Battle.Id));
+            ApplyPvpBattleUpdate(await InSession(plugin.Api.GetPvpBattle(current.Id)));
             SetStatus(choice == "undo" ? "That choice has locked in." : "The battle changed. Choose from the current actions."); return;
         }
+        if (next is null || !ApplyPvpBattleUpdate(next)) return;
         nextPvpPollAt = DateTimeOffset.UtcNow.AddSeconds(1);
-        if (pvpStatus.Battle.Status != "active")
-            await InSession(RefreshPvp());
+        if (next.Status != "active")
+            SetStatus(BattleResultPresentation.Outcome(next.Status));
         else
-            SetStatus(pvpStatus.Battle.Request is not null && pvpStatus.Battle.Request.Wait != true
+            SetStatus(next.Request is not null && next.Request.Wait != true
                 ? "Choose your next PvP action."
                 : "Waiting for the other Trainer...");
     }
 
     private async Task ForfeitPvpBattle()
     {
-        if (pvpStatus?.Battle is null)
-            return;
-        pvpStatus.Battle = await InSession(plugin.Api.ForfeitPvpBattle(pvpStatus.Battle.Id));
-        await InSession(RefreshPvp());
-        SetStatus("The PvP match was forfeited.");
+        if (pvpStatus?.Battle is not { } current) return;
+        var result = await SendPvpBattleAction(current, null);
+        if (result is not null && ApplyPvpBattleUpdate(result)) SetStatus("The PvP match was forfeited.");
+    }
+
+    private string? BattleActionRetryNotice(BattleSnapshotDto current) =>
+        current.Status == "active" && battleActionRetry.BattleId == current.Id && DateTimeOffset.UtcNow < battleActionRetry.Until
+            ? battleActionRetry.Message : null;
+
+    private void DelayBattleAction(BattleSnapshotDto current, ApiException error)
+    {
+        battleActionRetry = (current.Id, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, error), error.Message);
+        SetStatus(error.Message, quiet: true);
+    }
+
+    private async Task<BattleSnapshotDto?> SendPvpBattleAction(BattleSnapshotDto current, string? choice)
+    {
+        if (BattleActionRetryNotice(current) is { } waiting)
+        {
+            SetStatus(waiting, quiet: true);
+            return null;
+        }
+
+        if (choice is not null) battleMoveEffects?.Skip();
+        try
+        {
+            return await InSession(choice is null
+                ? plugin.Api.ForfeitPvpBattle(current.Id)
+                : plugin.Api.ChoosePvpBattleAction(current.Id, choice, revision: current.Revision));
+        }
+        catch (ApiException error) when (error is { StatusCode: 503, Code: "server_busy" })
+        {
+            DelayBattleAction(current, error);
+            return null;
+        }
     }
 
     private async Task DismissPvpBattle()
     {
-        pvpStatus = await InSession(plugin.Api.DismissPvpBattle());
+        ApplyPvpStatus(await InSession(plugin.Api.DismissPvpBattle()));
         SetStatus("Ready for another PvP match.");
     }
 
@@ -1226,10 +1307,16 @@ public sealed partial class MainWindow : Window, IDisposable
             SetStatus("Log in to begin.");
             return;
         }
-        refreshState.TakeTrainer();
+        var session = sessionResponses.Generation;
+        var pending = refreshState.TakeTrainer();
         var coveredBattle = battle;
-        var next = await InSession(plugin.Api.GetMe());
-        RequestPokedexIfChanged(trainer?.Pokedex, next.Pokedex);
+        TrainerSnapshotDto next;
+        try { next = await InSession(plugin.Api.GetMe(disposeCancellation.Token)); }
+        catch
+        {
+            if (pending && sessionResponses.IsCurrent(session)) refreshState.Trainer();
+            throw;
+        }
         trainer = next;
         AcknowledgeBattleResultTrainer(coveredBattle);
         SetStatus("Trainer data refreshed.", quiet: true);
@@ -1257,6 +1344,11 @@ public sealed partial class MainWindow : Window, IDisposable
         }
         catch (StaleSessionException) { }
         catch (Exception) when (generation != foregroundGeneration || disposeCancellation.IsCancellationRequested) { }
+        catch (ApiException exception) when (exception.StatusCode == 401 && plugin.Api.HasSession)
+        {
+            Disconnect(false);
+            SetStatus("Your session expired. Sign in again.", true);
+        }
         catch (ApiException exception) when (exception.StatusCode == 426)
         {
             plugin.Api.Update.Require(exception.Message);
@@ -1264,11 +1356,11 @@ public sealed partial class MainWindow : Window, IDisposable
         }
         catch (ApiException exception) when (exception.Code == "mutation_committed")
         {
-            await RecoverAction(true);
+            await RecoverAction(true, exception);
         }
-        catch (UnconfirmedActionException)
+        catch (UnconfirmedActionException exception)
         {
-            await RecoverAction(false);
+            await RecoverAction(false, exception.InnerException as ApiException);
         }
         catch (ApiException exception) when (exception.Code is "stale_league_choice" or "stale_frontier_choice" or "league_not_found" or "frontier_not_found")
         {
@@ -1277,7 +1369,6 @@ public sealed partial class MainWindow : Window, IDisposable
         }
         catch (ApiException exception) when (exception.StatusCode == 429)
         {
-            if (exception.Code == "search_cooldown" && exception.RetryAfterSeconds is { } seconds) searchCooldown.Observe(seconds);
             SetStatus(exception.Message);
         }
         catch (Exception exception)
@@ -1300,6 +1391,10 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void Disconnect(bool leavePvp = true)
     {
+        FlushSeen();
+        catalogRetry = null;
+        releasePreview = null;
+        fieldGuide = null;
         if (leavePvp)
         {
             _ = plugin.Api.Disconnect(pvpStatus).ContinueWith(task => Plugin.Log.Warning(task.Exception, "Magitek Monsters could not revoke the server session"),
@@ -1308,6 +1403,11 @@ public sealed partial class MainWindow : Window, IDisposable
         else plugin.Api.Logout();
         CancelBackgroundRefresh();
         refreshState.Reset();
+        ResetRefreshDelays();
+        resultActions = null;
+        requirementKey = default; formProgress = null;
+        indexedDenBoard = null;
+        openDenRooms?.Clear();
         resultTrainerBattle = string.Empty;
         sessionResponses.Invalidate();
         foregroundGeneration++;
@@ -1315,14 +1415,23 @@ public sealed partial class MainWindow : Window, IDisposable
         Interlocked.Exchange(ref pendingClipboard, null);
         pendingTravel = null;
         travelReportBusy = evolutionHabitatBusy = false;
+        nextTravelReport = nextEvolutionHabitatRead = default;
         lastTravelPosition = null;
         travelDistance = 0;
-        travelPartyKey = string.Empty;
+        travelPartySource = null;
+        travelIds = [];
         plugin.Connection.Stop();
         connectionSyncGeneration = 0;
         pvpRecoveryPending = false;
+        battleRecoveryId = null;
+        observedEncounter = null;
+        encounterRefreshAt = null;
         trainer = null;
+        nextGiftRefreshAt = shopRetryAfter = default;
+        giftRetryAfter = default;
+        giftRefreshRequested = false;
         selectedPartyPokemon = null;
+        partyMenu = PartyMenu.Browse;
         releasePokemonId = null;
         requestRelease = false;
         pendingPurchase = null;
@@ -1337,30 +1446,47 @@ public sealed partial class MainWindow : Window, IDisposable
         bagSearch = string.Empty;
         bagPocket = 0;
         bagPage = 0;
-        pokemonMovesOpen = false;
         ResetCollectionView();
         pendingLegendaryPermit = null;
         legendaryRequests.Clear();
         recurringSchedule = null;
+        eventRotationSource = null;
+        eventRotation = [];
+        ResetFieldReports();
         eventLoadedAt = DateTimeOffset.MinValue;
-        nextEventRefresh = DateTimeOffset.MinValue;
+        nextEventRefresh = eventRetryAfter = default;
         eventRequests.Clear();
         eventPage = 0;
         selectedEvent = selectedEventForm = null;
-        pokedexCatalog.Clear();
+        pokedexCatalog = [];
+        pokedexBasis = null;
+        ClearPokedexShortcut();
         pokedexRefreshRequested = false;
-        nextPokedexRefreshAt = DateTimeOffset.MinValue;
+        nextPokedexRefreshAt = pokedexRetryAfter = default;
         selectedPokedexSpecies = null;
         habitat = null;
+        showHabitatJournal = incompleteHabitatsOnly = false;
+        adventureConditions = null;
         battle = null;
         eventBattleId = sanctuaryCaptureBattleId = string.Empty;
         ResetTrading();
         ResetFriends();
         pvpStatus = null;
-        raidRoom = null; raidBoard = null; raidPicker = null; raidPokemonId = ""; raidJoinCode = ""; raidRefreshRequested = false;
-        pendingRaidChoice = null; raidCaptureRequest = null; raidTargetMove = null;
+        battleActionRetry = default;
+        ClearRaidView(); raidBoard = null; raidPicker = null; raidPokemonId = ""; raidJoinCode = ""; raidRefreshRequested = false;
+        selectedDenKey = ""; raidPrivate = false; raidJoinError = null; raidShowCode = false;
         pvpTeamIds.Clear();
         friendlyTeamIds.Clear();
+        pvpPresetOrder = friendlyPresetOrder = null;
+        onlineSavedTeams = false;
+        onlineTeamPage = 0;
+        onlineReplacementId = null;
+        hallPreview = null;
+        hallPreviewSeason = null;
+        hallPreviewRetry = hallPreviewFreshUntil = hallBackoff = default;
+        CloseHall();
+        ResetLeaderboard();
+        ClearVictory();
         onlineTeamInitialized = false;
         friendlyTeamInitialized = false;
         requestOnlineRosterPicker = false;
@@ -1368,36 +1494,40 @@ public sealed partial class MainWindow : Window, IDisposable
         onlineRosterSearch = string.Empty;
         onlineView = 1;
         onlineInvitationId = null;
+        opponentPreviewSource = default;
+        opponentPreview = [];
         previewBattleId = string.Empty;
         previewOrder.Clear();
         previewRoster = [];
         previewChosenCount = 0;
         pvpTeamError = string.Empty;
         serverPvpRefreshRequested = false;
-        nextPvpPollAt = DateTimeOffset.MinValue;
+        nextPvpPollAt = nextPvpAccountPollAt = DateTimeOffset.MinValue;
         authorizationFlow = null;
+        CancelXivAuth();
+        authorizationCancellation = null;
+        sessionRetryAt = null;
+        sessionRetrySeconds = 0;
         onlineTrainers = -1;
         trainerIdCopiedUntil = DateTimeOffset.MinValue;
         SetStatus("Disconnected from Magitek Monsters.");
     }
 
-    private static string FormatBattleLine(string line) => FormatBattleLine(line, "p1");
-
-    private static string FormatBattleLine(string line, string ownSide)
+    private static (string Text, Vector4 Color) FormatBattleLine(string line, string? previous)
     {
-        string BattleActor(string ident) => MainWindow.BattleActor(ident, ownSide);
         var parts = line.Split('|');
         if (parts.Length < 2)
-            return line;
-        return parts[1] switch
+            return (line, Vector4.One);
+        var text = parts[1] switch
         {
             "start" => "The battle began!",
             "turn" when parts.Length > 2 => $"- Turn {parts[2]} -",
             "move" when parts.Length > 3 => $"{BattleActor(parts[2])} used {parts[3]}!",
-            "switch" when parts.Length > 3 => parts[2].StartsWith(ownSide, StringComparison.Ordinal)
+            "switch" when parts.Length > 3 => parts[2].StartsWith("p1", StringComparison.Ordinal)
                 ? $"You sent out {CleanIdent(parts[2])}!"
                 : $"The opponent sent out {CleanIdent(parts[2])}!",
             "-damage" when parts.Length > 3 => FormatBattleDamage(BattleActor(parts[2]), parts),
+            "-sethp" when parts.Length > 3 => $"{BattleActor(parts[2])} now has {parts[3].Split(' ', 2)[0]} HP.",
             "-heal" when parts.Length > 3 => $"{BattleActor(parts[2])} recovered to {parts[3].Split(' ', 2)[0]} HP.",
             "faint" when parts.Length > 2 => $"{BattleActor(parts[2])} fainted!",
             "-supereffective" when parts.Length > 2 => "It's super effective!",
@@ -1408,17 +1538,16 @@ public sealed partial class MainWindow : Window, IDisposable
             "-activate" when parts.Length > 3 && parts[3] == "move: Psychic Terrain" => $"{BattleActor(parts[2])} was protected from the priority move by Psychic Terrain.",
             "-status" when parts.Length > 3 => $"{BattleActor(parts[2])} is now {parts[3].ToUpperInvariant()}.",
             "-curestatus" when parts.Length > 3 => $"{BattleActor(parts[2])} recovered from {parts[3].ToUpperInvariant()}.",
-            "-mega" when parts.Length > 3 => $"{BattleActor(parts[2])} Mega Evolved into {parts[3]}!",
-            "-burst" when parts.Length > 3 => $"{BattleActor(parts[2])} transformed into {parts[3]}!",
+            "-mega" or "-burst" when parts.Length > 2 => FormatTransformation(parts[2], parts[1] == "-mega", previous),
             "-terastallize" when parts.Length > 3 => $"{BattleActor(parts[2])} Terastallized into the {parts[3]} type!",
             "-zpower" when parts.Length > 2 => $"{BattleActor(parts[2])} is using its Z-Power!",
             "-start" when parts.Length > 3 && parts[3] == "Dynamax" => $"{BattleActor(parts[2])} {(parts.Contains("Gmax") ? "Gigantamaxed" : "Dynamaxed")}!",
             "-end" when parts.Length > 3 && parts[3] == "Dynamax" => $"{BattleActor(parts[2])} returned to normal size.",
-            "-weather" when parts.Length > 2 => parts[2] == "none" ? "The weather cleared." : $"Weather: {parts[2]}. {WeatherHint(parts[2])}",
-            "-sidestart" when parts.Length > 3 => $"{CleanIdent(parts[2])}: {parts[3]} started. {FieldHint(parts[3])}",
-            "-sideend" when parts.Length > 3 => $"{CleanIdent(parts[2])}: {parts[3]} ended.",
-            "-fieldstart" when parts.Length > 2 => $"{parts[2]} started. {FieldHint(parts[2])}",
-            "-fieldend" when parts.Length > 2 => $"{parts[2]} ended.",
+            "-weather" when parts.Length > 2 && !parts.Contains("[upkeep]") => parts[2] == "none" ? "The weather cleared." : $"Weather: {BattleConditions.WeatherName(parts[2]) ?? parts[2]}. {WeatherHint(parts[2])}".TrimEnd(),
+            "-sidestart" when parts.Length > 3 => $"{CleanIdent(parts[2])}: {BattleConditions.EffectName(parts[3])} started. {FieldHint(parts[3])}",
+            "-sideend" when parts.Length > 3 => $"{CleanIdent(parts[2])}: {BattleConditions.EffectName(parts[3])} ended.",
+            "-fieldstart" when parts.Length > 2 => $"{BattleConditions.EffectName(parts[2])} started. {FieldHint(parts[2])}",
+            "-fieldend" when parts.Length > 2 => $"{BattleConditions.EffectName(parts[2])} ended.",
             "-boost" when parts.Length > 4 => $"{BattleActor(parts[2])}: {parts[3]} rose {parts[4]} stage(s).",
             "-unboost" when parts.Length > 4 => $"{BattleActor(parts[2])}: {parts[3]} fell {parts[4]} stage(s).",
             "-immune" when parts.Length > 2 => $"{BattleActor(parts[2])} is immune!",
@@ -1427,6 +1556,18 @@ public sealed partial class MainWindow : Window, IDisposable
             "tie" => "The battle ended in a draw.",
             _ => string.Empty
         };
+        var subject = parts[1] == "-miss" ? 3 : 2;
+        return (text, BattleLogColor(parts[1], parts.Length > subject ? parts[subject] : ""));
+    }
+
+    private static string FormatTransformation(string ident, bool mega, string? previous)
+    {
+        var actor = BattleActor(ident);
+        if (previous?.StartsWith("|detailschange|", StringComparison.Ordinal) == true
+            && previous.Split('|') is [_, _, var changed, var details, ..] && changed == ident
+            && details.Split(',', 2)[0] is { Length: > 0 } form)
+            return mega ? $"{actor} Mega Evolved into {form}!" : $"{actor} transformed into {form}!";
+        return mega ? $"{actor} Mega Evolved!" : $"{actor} used Ultra Burst!";
     }
 
     private static string FormatBattleDamage(string actor, string[] parts)
@@ -1454,12 +1595,18 @@ public sealed partial class MainWindow : Window, IDisposable
         _ => string.Empty
     };
 
-    private static string FieldHint(string effect) => effect.Replace("move: ", string.Empty) switch
+    private static string FieldHint(string effect) => BattleConditions.EffectName(effect) switch
     {
         "Reflect" => "Physical damage is reduced.", "Light Screen" => "Special damage is reduced.",
         "Aurora Veil" => "Physical and special damage are reduced.",
         "Trick Room" => "Slower Pokémon act first within the same priority bracket.",
         "Psychic Terrain" => "Grounded Pokémon are protected from opposing priority moves.",
+        "Grassy Terrain" => "Grounded Pokémon recover HP each turn. Grass moves get a boost.",
+        "Electric Terrain" => "Grounded Pokémon stay awake and their Electric moves get a boost.",
+        "Misty Terrain" => "Grounded Pokémon resist Dragon moves and avoid new status conditions.",
+        "Gravity" => "Flying and levitating Pokémon are grounded. Accuracy increases.",
+        "Wonder Room" => "Defense and Special Defense are swapped.",
+        "Magic Room" => "Held item effects are suppressed.",
         "Tailwind" => "This side's Speed is doubled.",
         "Stealth Rock" or "Spikes" => "Switching in causes damage.",
         "Toxic Spikes" => "Grounded switch-ins can be poisoned.", "Sticky Web" => "Grounded switch-ins lose Speed.",
@@ -1472,12 +1619,12 @@ public sealed partial class MainWindow : Window, IDisposable
         return colon >= 0 ? value[(colon + 1)..].Trim() : value.Trim();
     }
 
-    private static string BattleActor(string ident, string ownSide = "p1")
+    private static string BattleActor(string ident)
     {
         var name = CleanIdent(ident);
-        if (ident.StartsWith(ownSide, StringComparison.Ordinal))
+        if (ident.StartsWith("p1", StringComparison.Ordinal))
             return $"Your {name}";
-        if (ident.StartsWith("p1", StringComparison.Ordinal) || ident.StartsWith("p2", StringComparison.Ordinal))
+        if (ident.StartsWith("p2", StringComparison.Ordinal))
             return $"Foe {name}";
         return name;
     }
@@ -1494,13 +1641,13 @@ public sealed partial class MainWindow : Window, IDisposable
         return ((float)earnedThisLevel / requiredThisLevel, $"{earnedThisLevel:N0} / {requiredThisLevel:N0} XP to Lv. {nextLevel}");
     }
 
-    private static Vector4 BattleLogColor(string line)
+    private static Vector4 BattleLogColor(string kind, string subject)
     {
-        if (line.Contains("|p1", StringComparison.Ordinal))
+        if (subject.StartsWith("p1", StringComparison.Ordinal))
             return new Vector4(0.65f, 0.82f, 1f, 1f);
-        if (line.Contains("|p2", StringComparison.Ordinal))
+        if (subject.StartsWith("p2", StringComparison.Ordinal))
             return new Vector4(1f, 0.68f, 0.58f, 1f);
-        if (line.StartsWith("|turn|", StringComparison.Ordinal))
+        if (kind == "turn")
             return new Vector4(1f, 0.82f, 0.2f, 1f);
         return new Vector4(0.88f, 0.88f, 0.88f, 1f);
     }
@@ -1531,19 +1678,38 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void OnServerEvent(string eventName, string data)
     {
-        if (eventName == "hello")
+        if (eventName == "raid.updated") raidRefreshRequested = true;
+        if (eventName == "hello") friendsRefreshRequested = true;
+        if (eventName == "friends.updated")
         {
             try
             {
-                using var hello = JsonDocument.Parse(data);
-                plugin.Api.Catalogs.Greeting(hello.RootElement.TryGetProperty("catalogVersion", out var version) && version.ValueKind == JsonValueKind.String ? version.GetString() : null);
+                using var update = JsonDocument.Parse(data);
+                if (update.RootElement.ValueKind == JsonValueKind.Object && update.RootElement.TryGetProperty("reason", out var reason)
+                    && reason.ValueKind == JsonValueKind.String && reason.ValueEquals("presence"))
+                {
+                    Interlocked.Exchange(ref friendPresenceChanged, 1);
+                    return;
+                }
             }
             catch (JsonException) { }
-            QueueConnectionSync();
+            friendsRefreshRequested = true;
         }
-        if (eventName == "raid.updated") raidRefreshRequested = true;
-        if (eventName is "friends.updated" or "hello") friendsRefreshRequested = true;
-        if (eventName == "trades.updated") tradeRefreshRequested = true;
+        if (eventName == "trades.updated")
+        {
+            try
+            {
+                using var update = JsonDocument.Parse(data);
+                if (update.RootElement.ValueKind == JsonValueKind.Object && update.RootElement.TryGetProperty("changeId", out var receipt)
+                    && receipt.ValueKind == JsonValueKind.String && receipt.TryGetGuid(out var change))
+                {
+                    refreshState.Trade(change);
+                    return;
+                }
+            }
+            catch (JsonException) { }
+            tradeRefreshRequested = true;
+        }
         if (eventName is "trainer.updated" or "encounter.updated" or "battle.updated")
         {
             try
@@ -1559,7 +1725,7 @@ public sealed partial class MainWindow : Window, IDisposable
                     if (update.RootElement.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
                     {
                         if (reason.ValueEquals("pvp-season-started")) serverPvpRefreshRequested = true;
-                        if (reason.ValueEquals("recurring-event-updated")) backgroundResults.Enqueue(() => nextEventRefresh = DateTimeOffset.MinValue);
+                        if (reason.ValueEquals("recurring-event-updated")) backgroundResults.Enqueue(() => nextEventRefresh = eventRetryAfter);
                     }
                 }
             }
@@ -1572,6 +1738,8 @@ public sealed partial class MainWindow : Window, IDisposable
             try
             {
                 using var document = JsonDocument.Parse(data);
+                if (eventName == "hello")
+                    plugin.Api.Catalogs.Greeting(document.RootElement.TryGetProperty("catalogVersion", out var version) && version.ValueKind == JsonValueKind.String ? version.GetString() : null);
                 if (document.RootElement.TryGetProperty("onlineTrainers", out var count) && count.TryGetInt32(out var online))
                     onlineTrainers = online;
             }
@@ -1579,6 +1747,7 @@ public sealed partial class MainWindow : Window, IDisposable
             {
                 Plugin.Log.Warning(exception, "Magitek Monsters received malformed presence data");
             }
+            if (eventName == "hello") QueueConnectionSync();
         }
     }
 

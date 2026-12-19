@@ -19,6 +19,8 @@ public sealed partial class MainWindow
     private string? teamAnalysisCachedPreset;
     private BattleHelpDto? teamAnalysisMoveCatalog;
     private TeamAnalysisReport? teamAnalysisReport;
+    private TeamAnalysisReport? teamSummarySource;
+    private string[] teamAnalysisSummary = [];
     private string teamAnalysisDefenseType = "Ice";
     private string teamAnalysisAttackType = "Water";
 
@@ -30,6 +32,8 @@ public sealed partial class MainWindow
         requestTeamAnalysis = teamAnalysisInLibrary = false;
         teamAnalysisMoveCatalog = null;
         teamAnalysisReport = null;
+        teamSummarySource = null;
+        teamAnalysisSummary = [];
         teamAnalysisDefenseType = "Ice"; teamAnalysisAttackType = "Water";
     }
 
@@ -77,29 +81,45 @@ public sealed partial class MainWindow
         if (teamAnalysisReport is null || !ReferenceEquals(teamAnalysisTrainer, trainer) || teamAnalysisCachedPreset != preset?.Id
             || !ReferenceEquals(teamAnalysisMoveCatalog, battleHelp))
         {
-            var owned = preset is null ? null : trainer!.Party.Concat(trainer.Storage).DistinctBy(pokemon => pokemon.Id).ToDictionary(pokemon => pokemon.Id);
+            var owned = preset is null ? null : ObserveStorageOwner();
             var members = preset is null ? trainer!.Party.OrderBy(pokemon => pokemon.PartySlot).ToArray()
-                : preset.PokemonIds.Where(owned!.ContainsKey).Select(id => owned![id]).ToArray();
+                : preset.PokemonIds.Select(owned!.Find).OfType<MagitekMonsters.Models.PokemonDto>().ToArray();
             teamAnalysisReport = TeamAnalysis.Analyze(members, battleMoveHelp.Values, preset?.PokemonIds.Count ?? members.Length);
             teamAnalysisTrainer = trainer; teamAnalysisCachedPreset = preset?.Id; teamAnalysisMoveCatalog = battleHelp;
         }
         return teamAnalysisReport;
     }
 
+    private string[] GetTeamSummary(TeamAnalysisReport report)
+    {
+        if (!ReferenceEquals(report, teamSummarySource))
+        {
+            teamAnalysisSummary = TeamSummaryLines(report).ToArray();
+            teamSummarySource = report;
+        }
+        return teamAnalysisSummary;
+    }
+
+    private static IEnumerable<string> TeamSummaryLines(TeamAnalysisReport report)
+    {
+        if (report.MissingMembers > 0) yield return $"Partial team: {report.MissingMembers} missing or fusion-locked member(s) excluded.";
+        if (report.Members.Count == 0) { yield return "Add an owned, available Pokémon to analyze this team."; yield break; }
+        yield return string.Join(" / ", report.Members.Select(member => member.Name));
+        if (report.UnknownDefenders > 0) yield return $"Type data is missing for {report.UnknownDefenders} member(s). Defensive counts are incomplete.";
+        if (report.UnknownMoves > 0) yield return $"Details are missing for {report.UnknownMoves} move(s). Attacking coverage is incomplete.";
+        var conditional = report.Members.Where(member => member.Notes.Count > 0).Select(member => member.Name).ToArray();
+        if (conditional.Length > 0) yield return "Conditions or move exceptions: " + string.Join(", ", conditional) + ". Details below.";
+        var shared = report.Defense.Where(row => row.Weak >= 2).OrderByDescending(row => row.Weak).ToArray();
+        yield return shared.Length == 0 ? "No shared weakness in the known base matchups."
+            : "Shared weaknesses: " + string.Join(", ", shared.Select(row => $"{row.Type} ({row.Weak})"));
+        var exposed = report.Defense.Where(row => row.Weak > 0 && row.Resistant + row.Immune == 0).ToArray();
+        if (exposed.Length > 0) yield return "Weak with no resistance or immunity: " + string.Join(", ", exposed.Select(row => row.Type));
+    }
+
     private void DrawTeamAnalysisContent(TeamAnalysisReport report)
     {
-        if (report.MissingMembers > 0) ImGui.TextWrapped($"Partial team: {report.MissingMembers} missing or fusion-locked member(s) excluded.");
-        if (report.Members.Count == 0) { ImGui.TextWrapped("Add an owned, available Pokémon to analyze this team."); return; }
-        ImGui.TextWrapped(string.Join(" / ", report.Members.Select(member => member.Name)));
-        if (report.UnknownDefenders > 0) ImGui.TextWrapped($"Type data is missing for {report.UnknownDefenders} member(s). Defensive counts are incomplete.");
-        if (report.UnknownMoves > 0) ImGui.TextWrapped($"Details are missing for {report.UnknownMoves} move(s). Attacking coverage is incomplete.");
-        var conditional = report.Members.Where(member => member.Notes.Count > 0).Select(member => member.Name).ToArray();
-        if (conditional.Length > 0) ImGui.TextWrapped("Conditions or move exceptions: " + string.Join(", ", conditional) + ". Details below.");
-        var shared = report.Defense.Where(row => row.Weak >= 2).OrderByDescending(row => row.Weak).ToArray();
-        ImGui.TextWrapped(shared.Length == 0 ? "No shared weakness in the known base matchups."
-            : "Shared weaknesses: " + string.Join(", ", shared.Select(row => $"{row.Type} ({row.Weak})")));
-        var exposed = report.Defense.Where(row => row.Weak > 0 && row.Resistant + row.Immune == 0).ToArray();
-        if (exposed.Length > 0) ImGui.TextWrapped("Weak with no resistance or immunity: " + string.Join(", ", exposed.Select(row => row.Type)));
+        foreach (var line in GetTeamSummary(report)) ImGui.TextWrapped(line);
+        if (report.Members.Count == 0) return;
         ImGui.Spacing();
         if (ImGui.BeginTabBar("TeamAnalysisTabs"))
         {
@@ -119,8 +139,9 @@ public sealed partial class MainWindow
         if (ImGui.CollapsingHeader("Conditions & move exceptions"))
         {
             var noted = false;
-            foreach (var member in report.Members.Where(member => member.Notes.Count > 0))
+            foreach (var member in report.Members)
             {
+                if (member.Notes.Count == 0) continue;
                 noted = true; ImGui.TextColored(CompanionAccent, member.Name);
                 foreach (var note in member.Notes) { ImGui.Bullet(); ImGui.SameLine(); ImGui.TextWrapped(note); }
             }

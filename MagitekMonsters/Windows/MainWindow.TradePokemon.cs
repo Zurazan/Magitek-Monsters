@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Models;
@@ -10,7 +9,7 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private string TradingItemName(string id) => id.Length == 0 ? "None" : itemCatalog.FirstOrDefault(item => item.Id == id)?.Name ?? id;
+    private string TradingItemName(string id) => id.Length == 0 ? "None" : CatalogItem(id)?.Name ?? id;
 
     private void DrawTradingPokemon(PokemonDto? pokemon, string role)
     {
@@ -23,7 +22,7 @@ public sealed partial class MainWindow
         var traits = pokemon is null ? "Your partner's offer appears here." : $"{pokemon.Nature} / {pokemon.Ability}";
         var held = "Held item: " + (pokemon is null ? "None" : TradingItemName(pokemon.HeldItem));
         var height = pokemon is null ? Math.Max(126 * scale, ImGui.CalcTextSize(name, false, content).Y + ImGui.CalcTextSize(traits, false, content).Y + line + 32 * scale)
-            : 16 * scale + line + header + Math.Max(14 * scale, line) + ImGui.CalcTextSize(traits, false, content).Y + ImGui.CalcTextSize(held, false, content).Y + 5 * gap;
+            : 16 * scale + line + header + Math.Max(16 * scale, line) + ImGui.CalcTextSize(traits, false, content).Y + ImGui.CalcTextSize(held, false, content).Y + 5 * gap;
         DrawPveCardSurface("TradePokemon##" + role, height, false, out var min, out _, out var after, false);
         var y = min.Y + 8 * scale;
         At(role, CompanionAccent, content); y += line + gap;
@@ -34,14 +33,14 @@ public sealed partial class MainWindow
         }
         else
         {
-            ImGui.SetCursorScreenPos(new Vector2(min.X + 8 * scale, y)); DrawPokemonIcon(pokemon.Appearance, pokemon.Shiny, new Vector2(42 * scale));
+            ImGui.SetCursorScreenPos(new Vector2(min.X + 8 * scale, y)); DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(42 * scale), pokemon.Gender);
             ImGui.SetCursorScreenPos(new Vector2(min.X + 58 * scale, y)); Wrapped(name, textWidth, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
             ImGui.SetCursorScreenPos(new Vector2(min.X + 58 * scale, y + ImGui.CalcTextSize(name, false, textWidth).Y + gap));
             Wrapped($"Lv. {pokemon.Level}", textWidth, CompanionMuted);
             y += header + gap;
             ImGui.SetCursorScreenPos(new Vector2(min.X + 8 * scale, y));
-            DrawStarterTypeBadges(pokemon.Types.ToArray(), Math.Max(1, Math.Min(60 * scale, (content - Math.Max(0, pokemon.Types.Count - 1) * 5 * scale) / Math.Max(1, pokemon.Types.Count))), scale);
-            y += Math.Max(14 * scale, line) + gap;
+            DrawTypeBadges(pokemon.Types, content);
+            y += Math.Max(16 * scale, line) + gap;
             At(traits, CompanionMuted, content); y += ImGui.CalcTextSize(traits, false, content).Y + gap;
             At(held, CompanionMuted, content);
         }
@@ -98,7 +97,7 @@ public sealed partial class MainWindow
             foreach (var move in pokemon.Moves) { ImGui.TableNextColumn(); TradeText(move, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]); }
             ImGui.EndTable();
         }
-        TradeText($"Original Trainer: {pokemon.OriginalTrainerName} / {pokemon.OriginalTrainerUid}", CompanionMuted);
+        TradeText($"Original Trainer: {pokemon.OriginalTrainerUid}", CompanionMuted);
         TradeText($"Ball: {TradingItemName(pokemon.Pokeball)}", CompanionMuted);
     }
 

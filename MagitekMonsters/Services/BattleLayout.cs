@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using MagitekMonsters.Models;
@@ -9,7 +10,7 @@ public readonly record struct BattleConsoleLayout(float MainWidth, float LogWidt
 public readonly record struct BattleTypeLayout(float BadgeWidth, float Width, float Height, bool Stacked);
 public readonly record struct BattleCatchTray(bool Wide, int Columns, int PageSize, float GridWidth, float InfoWidth,
     float CardWidth, float CardHeight, float HeaderHeight, float BodyHeight, float InfoHeight, float FooterHeight, float PagerHeight);
-public enum BattleMenu { Fight, Switch, Bag, Catch }
+public enum BattleMenu { Command, Fight, Switch, Bag, Catch }
 public readonly record struct BattleMoveLabel(string Name, int? Power)
 {
     public string ButtonText => Power is int power ? $"{Name} ({power} power)" : Name;
@@ -56,8 +57,8 @@ public static class BattleLayout
     public static BattleMenu NextMenu(BattleMenu selected, bool newBattle, bool newTurn, bool forced, bool wild)
     {
         if (forced) return BattleMenu.Switch;
-        if (newBattle) return BattleMenu.Fight;
-        return !newTurn || wild && selected == BattleMenu.Catch ? selected : BattleMenu.Fight;
+        if (newBattle) return BattleMenu.Command;
+        return !newTurn || wild && selected == BattleMenu.Catch ? selected : BattleMenu.Command;
     }
 
     public static BattleTypeLayout Types(float width, float scale, int count)
@@ -67,8 +68,8 @@ public static class BattleLayout
         count = Math.Clamp(count, 0, 2);
         if (count == 0) return new(0, 0, 0, false);
         var gap = Math.Min(5 * scale, width / 4);
-        var badge = Math.Min(64 * scale, (width - (count - 1) * gap) / count);
-        return new(badge, badge * count + gap * (count - 1), 18 * scale, width < 340 * scale);
+        var badge = Math.Min(32 * scale, (width - (count - 1) * gap) / count);
+        return new(badge, badge * count + gap * (count - 1), badge / 2, width < 340 * scale);
     }
 
     public static BattleConsoleLayout Console(float width, float height, float scale, bool doubles, bool itemTray = false, bool showLog = true)
@@ -85,6 +86,29 @@ public static class BattleLayout
         var actions = Math.Max(1, height - header - latest - field - 3 * gap);
         if (itemTray) actions = Math.Min(actions, 430 * scale);
         return new(Math.Max(1, width - (log > 0 ? log + gap : 0)), log, header, field, latest, actions, gap);
+    }
+
+    public static BattleConsoleLayout Stage(float width, float height, float scale, bool doubles, bool tray, bool showLog)
+    {
+        var layout = Console(width, height, scale, doubles, tray, showLog);
+        var space = height - layout.HeaderHeight - layout.LatestHeight - 3 * layout.Gap;
+        var commands = (tray ? 375 : doubles ? 238 : 196) * scale;
+        var field = Math.Max((tray ? 72 : 100) * scale, space - commands);
+        return layout with { FieldHeight = field, ActionHeight = Math.Max(1, space - field) };
+    }
+
+    public static int DefaultDoublesTarget(IReadOnlyList<int> legal, List<int>? hidden)
+    {
+        if (legal.Count == 1) return legal[0];
+        if (hidden is not { Count: > 0 }) return 0;
+        var preferred = 0;
+        foreach (var target in legal)
+        {
+            if (target <= 0 || hidden.Contains(target)) continue;
+            if (preferred != 0) return 0;
+            preferred = target;
+        }
+        return preferred;
     }
 
     public static bool HasUsablePp(BattleMoveDto move) => move.Pp is > 0 || move.Pp is null && move.Maxpp is null;
@@ -113,6 +137,9 @@ public static class BattleLayout
         }
         if (!CanMove(active.Moves[moveIndex], modifier == "zmove", zMove)) return null;
         var targets = modifier == "zmove" ? zMove!.LegalTargets : active.Moves[moveIndex].LegalTargets;
+        // Showdown validates the single target before applying Tera.
+        if (modifier == "terastallize" && active.Moves[moveIndex].TypeHints?.Terastallize is { SpreadFoes: true } spread)
+            target = spread.Targets.FirstOrDefault(entry => entry.Target > 0 && targets.Contains(entry.Target))?.Target ?? targets.FirstOrDefault(loc => loc > 0);
         if (targets.Count > 0 && !targets.Contains(target)) return null;
         return $"move {moveIndex + 1}" + (targets.Count == 0 ? "" : $" {target}") + (modifier.Length == 0 ? "" : $" {modifier}");
     }

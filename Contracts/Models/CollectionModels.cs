@@ -22,6 +22,7 @@ public sealed class PokemonOriginDto
 {
     public string Method { get; set; } = string.Empty;
     public uint? TerritoryId { get; set; }
+    public string? TerritoryTheme { get; set; }
     public string? EventOccurrenceId { get; set; }
 }
 

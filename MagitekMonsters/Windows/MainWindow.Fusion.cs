@@ -39,19 +39,18 @@ public sealed partial class MainWindow
         foreach (var option in options)
         {
             ImGui.PushID(option.RouteId);
-            DrawPokemonIcon(option.TargetSpecies, pokemon.Shiny, new Vector2(48, 48));
+            DrawPokemonImage(option.TargetSpecies, pokemon.Shiny, new Vector2(48, 48), pokemon.Gender);
             ImGui.SameLine(); ImGui.BeginGroup();
             ImGui.TextColored(PokemonBlue, option.TargetSpecies);
             ImGui.TextDisabled($"{option.ItemName} + {option.PartnerSpecies}");
             ImGui.EndGroup();
-            var partners = trainer!.Storage.Where(partner => partner.DisplaySpecies == option.PartnerSpecies
-                && partner.FusionHostId.Length == 0 && partner.Fusion is null).ToList();
+            var partners = ObserveStorageOwner()!.FusionPartners(option.PartnerSpecies);
             if (!option.Available) ImGui.TextColored(PokemonOrange, "Buy this tool from the Poké Mart, or unfuse its current host first.");
             if (partners.Count == 0) ImGui.TextDisabled($"Send an unfused {option.PartnerSpecies} to PC storage first.");
             foreach (var partner in partners)
             {
                 ImGui.PushID(partner.Id);
-                DrawPokemonIcon(partner.Appearance, partner.Shiny, new Vector2(36, 36)); ImGui.SameLine();
+                DrawPokemonIcon(partner.Appearance, partner.Shiny, new Vector2(36, 36), partner.Gender); ImGui.SameLine();
                 ImGui.BeginDisabled(!option.Available);
                 if (DrawAccentButton($"Fuse with {partner.Nickname} | Lv. {partner.Level} | Box {partner.BoxNumber}, slot {partner.BoxSlot}", Vector2.Zero, PokemonBlue))
                     ImGui.OpenPopup("Confirm fusion");

@@ -34,6 +34,7 @@ if ($UpdateRepository) {
 }
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $record.sha256) { throw 'ZIP hash mismatch.' }
 $tag = 'v' + $record.version
+$prerelease = ([Version]$record.version).Major -lt 1
 $revision = if ($record.sourceCommit) { $record.sourceCommit } else { $record.sourceRevision }
 Write-Output "Verified client $tag at $upload"
 Write-Output "Source: $revision"
@@ -94,7 +95,7 @@ try {
     }
     if (-not $release) {
         $main = $record.sourceCommit
-        $release = GitHub 'POST' 'releases' @{ tag_name = $tag; target_commitish = $main; name = $tag; body = ''; draft = $true; prerelease = $true }
+        $release = GitHub 'POST' 'releases' @{ tag_name = $tag; target_commitish = $main; name = $tag; body = ''; draft = $true; prerelease = $prerelease }
         Write-Output "Draft release created: $tag"
     }
     if ($release.target_commitish -ne $record.sourceCommit) { throw 'Release tag belongs to a different source commit.' }
@@ -114,9 +115,11 @@ try {
         Write-Output 'Release ZIP uploaded.'
     }
     if ($asset.state -ne 'uploaded' -or $asset.name -ne $assetName -or $asset.size -ne $record.zipBytes -or $asset.digest -ne "sha256:$($record.sha256)") { throw 'Release ZIP verification failed.' }
-    if ($release.draft) { $release = GitHub 'PATCH' "releases/$releaseId" @{ draft = $false } }
+    if ($release.draft -or $release.prerelease -ne $prerelease) {
+        $release = GitHub 'PATCH' "releases/$releaseId" @{ draft = $false; prerelease = $prerelease }
+    }
     $published = GitHub 'GET' "releases/tags/$tag"
-    if ($published.draft) { throw 'Release is still a draft.' }
+    if ($published.draft -or $published.prerelease -ne $prerelease) { throw 'Release status verification failed.' }
     $publishedAssets = GitHub 'GET' "releases/$releaseId/assets?per_page=100"
     $publishedAsset = $publishedAssets | Where-Object name -eq $assetName | Select-Object -First 1
     if (-not $publishedAsset -or $publishedAsset.browser_download_url -ne $record.downloadUrl -or $publishedAsset.size -ne $record.zipBytes -or $publishedAsset.digest -ne "sha256:$($record.sha256)") { throw 'Published ZIP verification failed.' }

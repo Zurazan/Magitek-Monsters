@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Services;
+using MagitekMonsters.Models;
 
 namespace MagitekMonsters.Windows;
 
@@ -18,11 +19,43 @@ public sealed partial class MainWindow
         if (trainer is null) return;
         PrepareTrainerCard();
         var preferences = trainerCardDraft!;
-        DrawSectionHeader("Trainer Card", "Your partner, earned titles and achievement showcase");
+        var tabStart = ImGui.GetCursorScreenPos();
         if (!ImGui.BeginTabBar("TrainerCardTabs")) return;
         var cardFlags = openCardAppearance ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
         if (ImGui.BeginTabItem("Your card", cardFlags))
         {
+            openCardAppearance = false;
+            var frame = ImGui.GetFrameCount();
+            var now = DateTimeOffset.UtcNow;
+            if (initialized && frame != lastCardEditorFrame + 1 && now >= nextCardReentryCheck)
+            {
+                refreshState.Trainer();
+                nextCardReentryCheck = now + PublicCardFreshness;
+            }
+            lastCardEditorFrame = frame;
+            var tabWidth = ImGui.CalcTextSize("Your cardProgress & currencyOther trainers").X + 80 * CompanionScale;
+            var space = ImGui.GetContentRegionAvail().X;
+            var toolsWidth = ImGui.CalcTextSize("Share my cardCopy summary").X + 2 * ImGui.GetFrameHeight() + 24 * CompanionScale;
+            var belowTabs = ImGui.GetCursorScreenPos();
+            var inline = space > tabWidth + toolsWidth;
+            if (inline) ImGui.SetCursorScreenPos(tabStart + new Vector2(space - toolsWidth, 0));
+            var shared = preferences.Shared;
+            ImGui.BeginDisabled(busy);
+            if (ImGui.Checkbox("Share my card", ref shared))
+            {
+                preferences.Shared = shared;
+                SaveTrainerCard();
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Show your card to other trainers and your vanity code or UID on leaderboards.\nTurning this off hides your Hall of Fame card, including past seasons.");
+            ImGui.SameLine();
+            if (DrawAccentButton("Copy summary", new Vector2(0, ImGui.GetFrameHeight()), CompanionMuted))
+            {
+                Interlocked.Exchange(ref pendingClipboard, TrainerCard.Summary(trainer, TrainerCard.Resolve(trainer, preferences, regionalLeagues)));
+                SetStatus("Trainer card summary copied.");
+            }
+            if (inline) ImGui.SetCursorScreenPos(belowTabs);
             DrawYourTrainerCard(preferences);
             ImGui.EndTabItem();
         }
@@ -43,52 +76,6 @@ public sealed partial class MainWindow
         DrawSendOutPreview();
     }
 
-    private void DrawYourTrainerCard(TrainerCardPreferences preferences)
-    {
-        if (trainer is not { } current) return;
-        var card = TrainerCard.Resolve(current, preferences, regionalLeagues);
-        if (ImGui.CollapsingHeader("Card preview", ImGuiTreeNodeFlags.DefaultOpen))
-        {
-            if (trainerCardDirty) ImGui.TextDisabled("Previewing unsaved changes.");
-            DrawTrainerCardPreview(card);
-            if (DrawAccentSmallButton("Copy card summary", CompanionAccent))
-            {
-                Interlocked.Exchange(ref pendingClipboard, TrainerCard.Summary(current, card));
-                SetStatus("Trainer card summary copied.");
-            }
-            ImGui.Spacing();
-        }
-        if (openCardAppearance)
-        {
-            ImGui.SetNextItemOpen(true);
-            openCardAppearance = false;
-        }
-        if (ImGui.CollapsingHeader("Card appearance & identity"))
-        {
-            ImGui.BeginDisabled(busy);
-            DrawTrainerCardEditor(preferences, card);
-            ImGui.Checkbox("Share my card with other trainers", ref trainerCardShared);
-            if (preferences.Shared != trainerCardShared) { preferences.Shared = trainerCardShared; SaveTrainerCard(); }
-            ImGui.TextWrapped("Shared cards show your partner, title, showcase, Pokédex totals and battle wins.");
-            ImGui.EndDisabled();
-            ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-            DrawTrainerIdentity();
-            ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        }
-        if (ImGui.CollapsingHeader("Showcase badges")) DrawShowcaseCatalog(preferences, card);
-        if (!trainerCardDirty && current.Collection.TrainerCard is not null) return;
-        ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-        ImGui.BeginDisabled(busy);
-        if (DrawAccentSmallButton("Save card", CompanionAccent)) Run(PublishTrainerCard, "Saving trainer card...");
-        if (trainerCardDirty)
-        {
-            SameLineIfFits("Reset changes", right);
-            if (DrawAccentSmallButton("Reset changes", CompanionMuted)) { trainerCardDirty = false; trainerCardDraft = null; }
-        }
-        ImGui.EndDisabled();
-    }
-
     private static Vector4 TrainerCardColor(int color) => color switch
     {
         1 => PokemonRed,
@@ -105,29 +92,30 @@ public sealed partial class MainWindow
         _ => PokemonBlue
     };
 
-    private void DrawTrainerCardPreview(TrainerCardView card)
-        => DrawTrainerProfilePreview(TrainerCard.Profile(trainer!, card));
+    private void DrawTrainerProfilePreview(TrainerProfileDto card) => DrawCardPreview(card, editable: false);
 
-    private void DrawTrainerProfilePreview(MagitekMonsters.Models.TrainerProfileDto card)
+    private void DrawCardPreview(TrainerProfileDto card, bool editable, PokemonDto? partner = null)
     {
-        var partner = card.Partner is null ? null : new MagitekMonsters.Models.PokemonDto {
+        if (partner is null && card.Partner is not null) partner = new PokemonDto {
             Species = card.Partner.Species, Form = card.Partner.Form, Nickname = card.Partner.Nickname,
-            Level = card.Partner.Level, Shiny = card.Partner.Shiny };
+            Level = card.Partner.Level, Shiny = card.Partner.Shiny, Gender = card.Partner.Gender };
         var scale = CompanionScale;
         var line = ImGui.GetTextLineHeight();
         var gap = ImGui.GetStyle().ItemSpacing.Y;
         var scene = TrainerCardArtwork.Backgrounds.GetValueOrDefault(card.BackgroundId ?? "");
         var foil = TrainerCardArtwork.Foils.GetValueOrDefault(card.FoilId ?? "");
-        var decorated = scene is not null || foil is not null;
+        var compact = editable && CompactCardEditor();
+        var decorated = editable || scene is not null || foil is not null;
         var width = Math.Max(1, ImGui.GetContentRegionAvail().X - 36 * scale);
         var columns = width >= (decorated ? 390 : 620) * scale ? 4 : 2;
         var badgeColumns = Math.Clamp((int)(width / ((decorated ? 142 : 180) * scale)), 1, TrainerCard.MaximumBadges);
-        var badgeRows = Math.Max(1, (card.Badges.Count + badgeColumns - 1) / badgeColumns);
+        var slotCount = editable ? TrainerCard.MaximumBadges : card.Badges.Count;
+        var badgeRows = Math.Max(1, (slotCount + badgeColumns - 1) / badgeColumns);
         var badgeSize = (decorated ? 24 : 36) * scale;
-        var badgeRowHeight = decorated && card.Badges.Count == 0 ? line : Math.Max(badgeSize, line);
-        var artworkHeight = decorated ? width >= 470 * scale ? 166 : 151 : 112;
-        var headerHeight = Math.Max(artworkHeight * scale, (decorated ? 5.55f : 5) * line + 6 * gap);
-        var height = (decorated ? 16 : 36) * scale + headerHeight + (4 / columns) * (2 * line + 3 * gap)
+        var badgeRowHeight = decorated && slotCount == 0 ? line : Math.Max(badgeSize, line);
+        var artworkHeight = compact ? 90 : editable ? 126 : decorated ? width >= 470 * scale ? 166 : 151 : 112;
+        var headerHeight = Math.Max(artworkHeight * scale, (compact ? 4.55f : decorated ? 5.55f : 5) * line + 6 * gap);
+        var height = (editable ? 12 : decorated ? 16 : 36) * scale + headerHeight + (4 / columns) * (2 * line + 3 * gap)
             + 2 * line + 6 * gap + badgeRows * (badgeRowHeight + gap);
         var accent = scene is null ? TrainerCardColor(card.Color) : TrainerCardArtwork.Color(scene.Accent);
         var parentDraw = ImGui.GetWindowDrawList();
@@ -154,12 +142,13 @@ public sealed partial class MainWindow
             {
                 var nameScale = decorated ? 1.55f : 1.35f;
                 var partnerColumn = decorated ? Math.Clamp(width * .18f, 68 * scale, 148 * scale) : 100 * scale;
-                var portraitSize = decorated ? Math.Min(partnerColumn - 6 * scale, 108 * scale) : 96 * scale;
+                var portraitSize = decorated ? Math.Min(partnerColumn - 6 * scale, Math.Min(headerHeight - 4 * scale, 108 * scale)) : 96 * scale;
                 ImGui.TableSetupColumn("Identity", ImGuiTableColumnFlags.WidthStretch);
                 ImGui.TableSetupColumn("Partner", ImGuiTableColumnFlags.WidthFixed, partnerColumn);
                 ImGui.TableNextColumn();
-                if (decorated) ImGui.SetCursorPosY(headerStart + Math.Max(0, (headerHeight - line * (4 + nameScale) - gap * 4) / 2));
-                ImGui.TextColored(accent, "TRAINER CARD");
+                var lines = (compact ? 2 : 3) + (card.VanityCode is null ? 0 : 1);
+                if (decorated) ImGui.SetCursorPosY(headerStart + Math.Max(0, (headerHeight - line * (lines + nameScale) - gap * lines) / 2));
+                if (!compact) ImGui.TextColored(accent, "TRAINER CARD");
                 var nameStart = ImGui.GetCursorScreenPos();
                 var nameSize = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), line * nameScale);
                 var draw = ImGui.GetWindowDrawList();
@@ -167,18 +156,31 @@ public sealed partial class MainWindow
                 draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * nameScale, nameStart, ImGui.GetColorU32(ImGuiCol.Text), card.DisplayName);
                 draw.PopClipRect();
                 ImGui.Dummy(nameSize);
-                if (ImGui.IsItemHovered() && ImGui.CalcTextSize(card.DisplayName).X * nameScale > nameSize.X) ImGui.SetTooltip(card.DisplayName);
+                if (editable && card.VanityCode is null && ImGui.IsItemHovered())
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    ImGui.SetTooltip("Click to copy your UID");
+                    if (ImGui.IsItemClicked()) ImGui.SetClipboardText(card.TrainerId);
+                }
+                else if (ImGui.IsItemHovered() && ImGui.CalcTextSize(card.DisplayName).X * nameScale > nameSize.X) ImGui.SetTooltip(card.DisplayName);
                 DrawTrainerTitle(card.Title, card.TitleId, ImGui.GetContentRegionAvail().X, accent);
-                DrawClippedText(card.VanityCode is null ? card.TrainerId : $"{card.VanityCode} / {card.TrainerId}", ImGui.GetContentRegionAvail().X, CompanionMuted);
-                DrawClippedText(partner is null ? "No partner selected" : TrainerCard.PartnerLabel(partner), ImGui.GetContentRegionAvail().X, CompanionMuted);
+                if (editable) CardShortcut(CardSection.Title);
+                if (editable && card.VanityCode is not null && card.TrainerId.Length > 0)
+                    DrawCopyableTrainerId(card.TrainerId, ImGui.GetContentRegionAvail().X);
+                else if (card.VanityCode is not null && card.TrainerId.Length > 0)
+                    DrawClippedText(card.TrainerId, ImGui.GetContentRegionAvail().X, CompanionMuted);
+                var caption = partner is null ? "No partner selected" : $"{(partner.Shiny ? "★ " : "")}{CardPartnerName(partner)} / Lv. {partner.Level}";
+                DrawClippedText(partner is null || editable ? caption : TrainerCard.PartnerLabel(partner), ImGui.GetContentRegionAvail().X, CompanionMuted);
+                if (editable) CardShortcut(CardSection.Partner);
                 ImGui.TableNextColumn();
                 if (decorated)
                 {
                     ImGui.SetCursorPosY(headerStart + Math.Max(0, (headerHeight - portraitSize) / 2));
                     ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (partnerColumn - portraitSize) / 2));
                 }
-                if (partner is not null) DrawPokemonIcon(partner.Appearance, partner.Shiny, new Vector2(portraitSize));
+                if (partner is not null) DrawPokemonImage(partner.Appearance, partner.Shiny, new Vector2(portraitSize), partner.Gender);
                 else ImGui.Dummy(new Vector2(portraitSize));
+                if (editable) CardShortcut(CardSection.Partner);
                 ImGui.EndTable();
             }
             ImGui.SetCursorPosY(Math.Max(ImGui.GetCursorPosY(), headerStart + headerHeight));
@@ -193,13 +195,14 @@ public sealed partial class MainWindow
             }
             ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
             ImGui.TextColored(accent, "ACHIEVEMENT SHOWCASE");
-            if (card.Badges.Count == 0) DrawClippedText("No showcase badges selected.", ImGui.GetContentRegionAvail().X, CompanionMuted);
+            if (slotCount == 0) DrawClippedText("No showcase badges selected.", ImGui.GetContentRegionAvail().X, CompanionMuted);
             else if (ImGui.BeginTable("TrainerCardShowcase", badgeColumns, ImGuiTableFlags.SizingStretchSame))
             {
-                foreach (var badge in card.Badges)
+                for (var index = 0; index < slotCount && index <= card.Badges.Count; index++)
                 {
                     ImGui.TableNextColumn();
-                    DrawTrainerCardBadge(badge, badgeSize);
+                    if (editable) DrawCardBadgeSlot(card.Badges.ElementAtOrDefault(index), index, badgeSize);
+                    else DrawTrainerCardBadge(card.Badges[index], badgeSize);
                 }
                 ImGui.EndTable();
             }
@@ -229,71 +232,34 @@ public sealed partial class MainWindow
         if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{badge.Name}\n{badge.Detail}");
     }
 
-    private void DrawTrainerCardEditor(TrainerCardPreferences preferences, TrainerCardView card)
-    {
-        ImGui.TextWrapped("Appearance saves to your trainer account. Titles and badges unlock through progress or special awards.");
-        ImGui.TextUnformatted("Featured Pokémon");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##TrainerCardPartner", card.Partner is null ? "Choose a partner" : TrainerCard.PartnerLabel(card.Partner)))
-        {
-            ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##TrainerCardSearch", "Search your party and PC...", ref trainerCardSearch, 100);
-            if (ImGui.Selectable("Use party leader", preferences.FeaturedPokemonId.Length == 0))
-            {
-                preferences.FeaturedPokemonId = string.Empty;
-                SaveTrainerCard();
-            }
-            ImGui.BeginChild("TrainerCardPartners", new Vector2(0, 220 * CompanionScale), false);
-            var matches = 0;
-            foreach (var choice in GetCardPartners())
-            {
-                var pokemon = choice.Pokemon;
-                matches++;
-                if (ImGui.Selectable(choice.Button, preferences.FeaturedPokemonId == pokemon.Id))
-                {
-                    preferences.FeaturedPokemonId = pokemon.Id;
-                    SaveTrainerCard();
-                    ImGui.CloseCurrentPopup();
-                }
-            }
-            if (matches == 0) ImGui.TextDisabled("No Pokémon match your search.");
-            ImGui.EndChild();
-            ImGui.EndCombo();
-        }
-        ImGui.TextUnformatted("Trainer title");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##TrainerCardTitle", card.Title.Name))
-        {
-            foreach (var title in TrainerCard.Titles(trainer!, regionalLeagues))
-            {
-                ImGui.BeginDisabled(!title.Unlocked);
-                if (ImGui.Selectable($"{title.Name}{(title.Unlocked ? "" : " (locked)")}", card.Title.Id == title.Id))
-                {
-                    preferences.TitleId = title.Id;
-                    SaveTrainerCard();
-                }
-                ImGui.EndDisabled();
-                if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(title.Requirement);
-            }
-            ImGui.EndCombo();
-        }
-        ImGui.TextUnformatted("Default card colour");
-        var color = card.Color;
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##TrainerCardColor", TrainerCard.ColorNames[color]))
-        {
-            for (var index = 0; index < TrainerCard.ColorNames.Count; index++)
-            {
-                if (!ImGui.Selectable(TrainerCard.ColorNames[index], color == index)) continue;
-                preferences.Color = index;
-                SaveTrainerCard();
-            }
-            ImGui.EndCombo();
-        }
-        DrawTrainerCardCosmetics(preferences);
-    }
+    private void SaveTrainerCard() => trainerCardDirty = !TrainerCard.Same(trainerCardBaseline ?? trainer?.Collection.TrainerCard, trainerCardDraft);
 
-    private void SaveTrainerCard() => trainerCardDirty = true;
+    private sealed record MedalGroup(string Label, string Medals);
+    private (List<PveMedalDto> Medals, int Count, List<OpponentDto> Trainers, List<RegionalLeagueDto> Regions) medalSource;
+    private MedalGroup[] medalGroups = [];
+
+    private MedalGroup[] ChallengeMedals(List<PveMedalDto> medals)
+    {
+        var source = (medals, medals.Count, opponents, regionalLeagues);
+        if (source == medalSource) return medalGroups;
+        var duplicates = opponents.GroupBy(o => o.Name).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        medalGroups = medals.GroupBy(entry => entry.OpponentId).Select(group =>
+        {
+            var opponent = PvePresentation.Find(opponents, group.Key);
+            var label = opponent?.Name ?? group.Key;
+            if (opponent is not null && duplicates.Contains(label))
+            {
+                var id = opponent.RematchOf ?? opponent.Id;
+                var circuit = LeagueRegion(opponent.RegionId)?.Circuits.FirstOrDefault(c => c.PreferredLeaderIds.Contains(id) || c.OpponentIds.Contains(id));
+                label += $" / {opponent.TrainerClass}";
+                if (circuit is not null) label += $" / {circuit.Name}";
+                if (opponent.RematchOf is not null) label += " / Rematch";
+            }
+            return new MedalGroup($"{label}###medals-{group.Key}", string.Join(" / ", group.Select(entry => MedalLabel(entry.MedalId))));
+        }).ToArray();
+        medalSource = source;
+        return medalGroups;
+    }
 
     private void DrawTrainerRecords()
     {
@@ -303,10 +269,10 @@ public sealed partial class MainWindow
         if (ImGui.CollapsingHeader("Regional badge case", ImGuiTreeNodeFlags.DefaultOpen)) DrawRegionalBadgeCase();
         if (ImGui.CollapsingHeader($"Challenge medals ({trainer.PveProgress.Medals.Count})", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            foreach (var group in trainer.PveProgress.Medals.GroupBy(entry => entry.OpponentId))
+            foreach (var group in ChallengeMedals(trainer.PveProgress.Medals))
             {
-                if (!ImGui.TreeNode(opponents.FirstOrDefault(entry => entry.Id == group.Key)?.Name ?? group.Key)) continue;
-                ImGui.TextWrapped(string.Join(" / ", group.Select(entry => MedalLabel(entry.MedalId))));
+                if (!ImGui.TreeNode(group.Label)) continue;
+                ImGui.TextWrapped(group.Medals);
                 ImGui.TreePop();
             }
             if (trainer.PveProgress.Medals.Count == 0) ImGui.TextWrapped("Clear a trainer normally, then return for optional challenges.");

@@ -12,6 +12,9 @@ public sealed partial class MainWindow
 {
     private int giftPage;
     private DateTimeOffset nextGiftRefreshAt;
+    private DateTimeOffset giftRetryAfter;
+    private bool giftRefreshRequested;
+    private DateTimeOffset NextGiftPollAt() => DateTimeOffset.UtcNow.AddSeconds(plugin.Connection.CanInvoke ? 300 : 60);
     private void DrawGiftNotice()
     {
         if (trainer?.Gifts is not { Unread: > 0 } inbox) return;
@@ -56,7 +59,7 @@ public sealed partial class MainWindow
             ImGui.TableSetupColumn("Portrait", ImGuiTableColumnFlags.WidthFixed, 78 * scale);
             ImGui.TableSetupColumn("Details", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 126 * scale);
-            ImGui.TableNextColumn(); DrawPokemonImage(gift.Pokemon.Appearance, gift.Pokemon.Shiny, new Vector2(72 * scale));
+            ImGui.TableNextColumn(); DrawPokemonImage(gift.Pokemon.Appearance, gift.Pokemon.Shiny, new Vector2(72 * scale), gift.Pokemon.Gender);
             ImGui.TableNextColumn();
             ImGui.TextColored(gift.Pending || gift.SeenAt is null ? PokemonYellow : CompanionAccent,
                 gift.Pending ? "AWAITING CLAIM" : gift.SeenAt is null ? "NEW MYSTERY GIFT" : "MYSTERY GIFT / RECEIVED");
@@ -87,25 +90,37 @@ public sealed partial class MainWindow
     {
         if (trainer is null) return;
         var owner = trainer.User.Id;
-        nextGiftRefreshAt = DateTimeOffset.UtcNow.AddSeconds(60);
-        var inbox = await InSession(plugin.Api.GetGifts(disposeCancellation.Token));
+        nextGiftRefreshAt = NextGiftPollAt();
+        giftRefreshRequested = false;
+        var inbox = await InSession(plugin.Api.GetGifts(disposeCancellation.Token, trainer.Gifts));
         if (trainer?.User.Id == owner) { trainer.Gifts = inbox; SetStatus("Mystery Gifts refreshed.", quiet: true); }
     }
     private void BackgroundGifts()
     {
-        nextGiftRefreshAt = DateTimeOffset.UtcNow.AddSeconds(60);
+        nextGiftRefreshAt = NextGiftPollAt();
+        giftRefreshRequested = false;
         RunBackground(async token =>
         {
-            var inbox = await InSession(plugin.Api.GetGifts(token));
+            var inbox = await InSession(plugin.Api.GetGifts(token, trainer?.Gifts));
             return () => { if (trainer is not null) trainer.Gifts = inbox; };
-        }, () => nextGiftRefreshAt = DateTimeOffset.UtcNow.AddSeconds(60), deferLiveUpdates: false);
+        }, () => nextGiftRefreshAt = DateTimeOffset.UtcNow.AddSeconds(60),
+            until =>
+            {
+                ExtendRetry(ref giftRetryAfter, until);
+                ExtendRetry(ref nextGiftRefreshAt, until);
+            }, deferLiveUpdates: false);
     }
     private async Task MarkGiftRead(string id)
     {
         if (trainer is null) return;
-        var owner = trainer.User.Id;
+        await InSession(UpdateGiftRead(id));
+        SetStatus("Gift marked as read. Your Pokémon was already delivered.");
+    }
+    private async Task UpdateGiftRead(string id)
+    {
+        if (trainer is not { } current) return;
         var inbox = await InSession(plugin.Api.ReadGift(id, disposeCancellation.Token));
-        if (trainer?.User.Id == owner) { trainer.Gifts = inbox; SetStatus("Gift marked as read. Your Pokémon was already delivered."); }
+        if (trainer?.User.Id == current.User.Id) trainer.Gifts = inbox;
     }
     private async Task ClaimGift(string id)
     {
@@ -113,22 +128,13 @@ public sealed partial class MainWindow
         var owner = trainer.User.Id;
         var next = await InSession(plugin.Api.ClaimGift(id, disposeCancellation.Token));
         if (trainer?.User.Id != owner) return;
-        RequestPokedexIfChanged(trainer.Pokedex, next.Pokedex);
         trainer = next;
         SetStatus("Mystery Gift claimed.");
     }
     private async Task ViewGiftPokemon(GiftReceiptDto gift)
     {
         if (trainer is null) return;
-        var owner = trainer.User.Id;
-        if (gift.SeenAt is null) await InSession(MarkGiftRead(gift.Id));
-        await InSession(RefreshTrainer());
-        if (trainer is null || trainer.User.Id != owner) return;
-        var pokemon = trainer.Party.Concat(trainer.Storage).FirstOrDefault(entry => entry.Id == gift.PokemonId);
-        if (pokemon is null) { SetStatus("This Pokémon is no longer in your collection."); return; }
-        mainSection = pokemon.PartySlot.HasValue ? 1 : 2;
-        if (mainSection == 1) selectedPartyPokemon = pokemon.Id;
-        else InspectStoredPokemon(pokemon);
-        SetStatus("Gifted Pokémon selected.");
+        await InSession(ViewReceivedPokemon(gift.PokemonId, "Gifted Pokémon selected."));
+        if (gift.SeenAt is null) await InSession(MarkOpenedReceipt(() => UpdateGiftRead(gift.Id)));
     }
 }

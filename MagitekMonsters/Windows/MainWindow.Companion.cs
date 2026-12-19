@@ -15,6 +15,24 @@ public sealed partial class MainWindow
     private static readonly Vector4 CompanionMuted = new(0.70f, 0.70f, 0.74f, 1f);
     private static readonly Vector4 CompanionSurface = new(0.13f, 0.13f, 0.14f, 1f);
     private static float CompanionScale => Math.Max(ImGuiHelpers.GlobalScale, ImGui.GetTextLineHeight() / 17f);
+    private static readonly Vector4 CompanionPanelSurface = new(0.133f, 0.141f, 0.169f, 1f);
+    private static readonly Vector4 CompanionPanelBorder = new(0.212f, 0.235f, 0.282f, 1f);
+
+    private static void DrawCompanionPanel(string id, Vector2 padding, Action content)
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, padding);
+        ImGui.PushStyleColor(ImGuiCol.TableBorderStrong, CompanionPanelBorder);
+        if (ImGui.BeginTable(id, 1, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersOuter))
+        {
+            ImGui.TableNextColumn();
+            ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(CompanionPanelSurface));
+            content();
+            ImGui.EndTable();
+        }
+        ImGui.PopStyleColor();
+        ImGui.PopStyleVar();
+    }
+
     internal static void SameLineIfFits(string label, float right)
     {
         if (ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X + ImGui.CalcTextSize(label).X + 2 * ImGui.GetStyle().FramePadding.X <= right) ImGui.SameLine();
@@ -25,7 +43,6 @@ public sealed partial class MainWindow
     private ShopItemDto? pendingPurchase;
     private int pendingPurchaseQuantity;
     private bool requestPurchase;
-    private bool pokemonMovesOpen;
 
     private static void DrawClippedText(string text, float width, Vector4 color)
     {
@@ -54,23 +71,6 @@ public sealed partial class MainWindow
         return clicked;
     }
 
-    private void DrawCompanionStats(PokemonDto pokemon)
-    {
-        var build = GetPokemonBuild(pokemon);
-        if (build is null) ImGui.TextWrapped(pokemon.TradeLockId is null ? "Loading stats..." : "Stats unavailable while reserved for trading.");
-        else if (ImGui.BeginTable("CompanionStats", 3, ImGuiTableFlags.SizingStretchSame))
-        {
-            foreach (var stat in new[] { ("hp", "HP"), ("atk", "ATK"), ("def", "DEF"), ("spa", "SP. ATK"), ("spd", "SP. DEF"), ("spe", "SPEED") })
-            {
-                ImGui.TableNextColumn();
-                ImGui.TextColored(CompanionMuted, stat.Item2);
-                ImGui.TextUnformatted(build.Stats.GetValueOrDefault(stat.Item1).ToString());
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"IV {pokemon.Ivs.GetValueOrDefault(stat.Item1)}/31 / EV {pokemon.Evs.GetValueOrDefault(stat.Item1)}/252");
-            }
-            ImGui.EndTable();
-        }
-    }
-
     private LeagueVitalDto? CompanionVital(PokemonDto pokemon)
     {
         if (battle is { Status: "active", FrontierId: null } && battle.PartyVitals.FirstOrDefault(entry => entry.PokemonId == pokemon.Id) is { } live) return live;
@@ -83,36 +83,12 @@ public sealed partial class MainWindow
 
     private static string HealthStatus(LeagueVitalDto vital) => vital.Hp == 0 ? " / Fainted" : vital.Status.Length > 0 ? $" / {vital.Status.ToUpperInvariant()}" : "";
 
-    private void DrawCompanionPendingMove(PokemonDto pokemon, bool compact = false)
-    {
-        var learning = trainer!.PendingMoves.FirstOrDefault(entry => entry.PokemonId == pokemon.Id);
-        if (learning is null) return;
-        ImGui.Separator();
-        if (compact)
-        {
-            ImGui.TextColored(PokemonYellow, $"{learning.Move} is ready to learn");
-            if (!ImGui.TreeNode($"Review move##{learning.Id}")) return;
-        }
-        else ImGui.TextColored(CompanionAccent, "New move available");
-        DrawLearningMoveDetails(learning.Move);
-        ImGui.TextWrapped($"{pokemon.Nickname} can learn {learning.Move}, unlocked at level {learning.Level}. Choose a move to forget.");
-        foreach (var move in pokemon.Moves)
-        {
-            if (DrawAccentButton($"Forget {move}", new Vector2(-1, 28 * CompanionScale), PokemonOrange))
-                Run(() => ResolveMoveLearning(learning.Id, move), $"Teaching {learning.Move}...");
-            DrawBattleMoveTooltip(move);
-        }
-        if (ImGui.Button("Keep current moves")) Run(() => ResolveMoveLearning(learning.Id, null), $"Skipping {learning.Move}...");
-        if (compact) ImGui.TreePop();
-        ImGui.Spacing();
-    }
-
     private void DrawReleaseConfirmation()
     {
         if (requestRelease) { ImGui.OpenPopup("Release Pokémon?"); requestRelease = false; }
         if (!BeginConfirmationModal("Release Pokémon?")) return;
-        var pokemon = trainer?.Storage.FirstOrDefault(entry => entry.Id == releasePokemonId);
-        if (pokemon is null) { ImGui.CloseCurrentPopup(); EndConfirmationModal(); return; }
+        var pokemon = ObserveStorageOwner()?.Find(releasePokemonId);
+        if (pokemon is null || pokemon.PartySlot is not null) { ImGui.CloseCurrentPopup(); EndConfirmationModal(); return; }
         ImGui.TextWrapped($"Release {pokemon.Nickname} permanently?");
         ImGui.TextWrapped("This cannot be undone. Its held item returns to your bag.");
         if (DrawConfirmationActions("Confirm release", PokemonRed,

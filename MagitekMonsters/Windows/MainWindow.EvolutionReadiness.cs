@@ -19,8 +19,7 @@ public sealed partial class MainWindow
     {
         var source = trainer?.EvolutionOptions;
         var changed = !ReferenceEquals(readinessSource, source) || readinessSourceCount != (source?.Count ?? 0);
-        if (!changed && Equals(readinessEnvironment, evolutionEnvironment)) return;
-        navigationAlertTrainer = null;
+        if (!changed && readinessEnvironment?.ReadinessKey == evolutionEnvironment?.ReadinessKey) return;
         if (changed)
         {
             readinessSource = source; readinessSourceCount = source?.Count ?? 0;
@@ -37,8 +36,13 @@ public sealed partial class MainWindow
                 else foreach (var route in option.EnvironmentAlternatives)
                     if (environment.Matches(route.RequiredTime, route.RequiredWeather, route.EnvironmentChecks)) { ready = true; break; }
             }
+            if (option.Ready == ready) continue;
             option.Ready = ready;
+            changed = true;
         }
+        if (!changed) return;
+        navigationAlertTrainer = null;
+        resultActions = null;
     }
 
     private (int Party, int Storage) GetNavigationAlerts()

@@ -43,5 +43,5 @@ public sealed class FriendPageDto
     public DateTimeOffset ServerTime { get; set; }
 }
 public sealed record FriendMutationDto(string Result);
-public sealed record FriendDenInviteDto(string InviteId, string RoomId, string Code, DateTimeOffset ExpiresAt);
+public sealed record FriendDenInviteDto(string InviteId, string RoomId, string Code, DateTimeOffset ExpiresAt, int MinimumLevel = 0);
 public sealed record FriendInboxDto(int IncomingCount, IReadOnlyList<FriendEntryDto> Incoming, int DenCount, IReadOnlyList<FriendEntryDto> Dens);

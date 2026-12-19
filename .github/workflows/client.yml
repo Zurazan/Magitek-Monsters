@@ -22,6 +22,9 @@ defaults:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
+  # Dalamud 15.0.4.3
+  DALAMUD_ARCHIVE_COMMIT: 'def51a4c46309bc091803ca4b83df5154387699c'
+  DALAMUD_ARCHIVE_SHA256: 'e91ca4fc52599221dd754f54c9c965b17ca8329479047b7da75f44082cdcea96'
 
 jobs:
   build:
@@ -55,7 +58,11 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'dalamud.zip'
           $destination = Join-Path $env:APPDATA 'XIVLauncher/addon/Hooks/dev'
-          Invoke-WebRequest -Uri 'https://goatcorp.github.io/dalamud-distrib/latest.zip' -OutFile $archive
+          $uri = "https://raw.githubusercontent.com/goatcorp/dalamud-distrib/$env:DALAMUD_ARCHIVE_COMMIT/latest.zip"
+          Invoke-WebRequest -Uri $uri -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:DALAMUD_ARCHIVE_SHA256) {
+            throw 'Dalamud archive hash mismatch.'
+          }
           Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
           "DALAMUD_HOME=$destination" >> $env:GITHUB_ENV
 
@@ -73,7 +80,7 @@ jobs:
           $epoch = git show -s --format=%ct $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Could not read the source commit timestamp.' }
           $env:SOURCE_DATE_EPOCH = $epoch
-          ./scripts/package-client.ps1 -Repository $env:GITHUB_REPOSITORY -SourceCommit $env:GITHUB_SHA
+          ./scripts/package-client.ps1 -Repository $env:GITHUB_REPOSITORY -SourceCommit $env:GITHUB_SHA -DalamudArchiveSha256 $env:DALAMUD_ARCHIVE_SHA256
           "artifact=client-$env:GITHUB_SHA-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
 
       - name: Store checked package

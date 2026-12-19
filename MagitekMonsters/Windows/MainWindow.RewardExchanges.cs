@@ -26,6 +26,9 @@ public sealed partial class MainWindow
         public string Search = "";
         public string Selected = "";
         public int Filter, Order, Page;
+        public (object Catalog, PokedexDto Dex, List<InventoryEntryDto> Inventory, CollectionPointProgressDto Progress,
+            long Yen, int Points, int Registered, int Starters, int Claimed, string Search, int Filter, int Order) Key;
+        public List<ExchangeOffer>? Offers;
     }
 
     private sealed record ExchangeEntry(string Id, string Name, string? Species, int Level, string Description, string[] Types, string Origin, CollectionRewardDto? Reward);
@@ -66,9 +69,25 @@ public sealed partial class MainWindow
             return;
         }
 
+        const int pageSize = 6;
+        var source = TakePokedexSource(collection ? "collection" : "prize");
+        if (source is not null)
+        {
+            browse.Search = "";
+            browse.Filter = 0;
+            if (collection) browse.Order = 0;
+        }
         DrawExchangeFilters(collection, browse);
         var offers = GetExchangeOffers(collection, browse);
-        const int pageSize = 6;
+        if (source is not null)
+        {
+            var index = offers.FindIndex(offer => offer.Entry.Id == source.Id);
+            if (index >= 0)
+            {
+                browse.Selected = source.Id;
+                browse.Page = index / pageSize;
+            }
+        }
         var availableWidth = ImGui.GetContentRegionAvail().X;
         var wide = availableWidth >= 640 * scale;
         if (wide && ImGui.BeginTable("ExchangeBrowser", 2, ImGuiTableFlags.SizingStretchProp))
@@ -138,6 +157,19 @@ public sealed partial class MainWindow
 
     private List<ExchangeOffer> GetExchangeOffers(bool collection, ExchangeBrowse browse)
     {
+        var player = trainer!;
+        var key = (Catalog: collection ? (object)collectionRewards : prizePokemon, player.Pokedex, player.Inventory,
+            player.CollectionPoints, player.Currency, player.CollectionPoints.Balance, player.CollectionPoints.RegisteredSpecies,
+            player.CollectionPoints.UnlockedStarters.Count, player.CollectionPoints.ClaimedFormRewards.Count,
+            browse.Search, browse.Filter, browse.Order);
+        if (browse.Offers is not null && browse.Key == key) return browse.Offers;
+        var offers = BuildExchangeOffers(collection, browse);
+        browse.Key = key;
+        return browse.Offers = offers;
+    }
+
+    private List<ExchangeOffer> BuildExchangeOffers(bool collection, ExchangeBrowse browse)
+    {
         var search = browse.Search.Trim();
         bool Matches(ExchangeEntry entry) => entry.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
             || entry.Species?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
@@ -200,23 +232,33 @@ public sealed partial class MainWindow
     private ExchangeOffer? DrawExchangeGrid(List<ExchangeOffer> offers, ExchangeBrowse browse, int pageSize, int columns)
     {
         browse.Page = Math.Clamp(browse.Page, 0, Math.Max(0, (offers.Count - 1) / pageSize));
-        var page = offers.Skip(browse.Page * pageSize).Take(pageSize).ToArray();
-        if (!page.Any(offer => offer.Entry.Id == browse.Selected)) browse.Selected = page.FirstOrDefault()?.Entry.Id ?? "";
-        if (page.Length == 0) ExchangeText("No rewards match these filters.", CompanionMuted);
+        var start = browse.Page * pageSize;
+        var end = Math.Min(offers.Count, start + pageSize);
+        ExchangeOffer? selected = null;
+        for (var i = start; i < end; i++)
+            if (offers[i].Entry.Id == browse.Selected) { selected = offers[i]; break; }
+        selected ??= offers.ElementAtOrDefault(start);
+        browse.Selected = selected?.Entry.Id ?? "";
+        if (selected is null) ExchangeText("No rewards match these filters.", CompanionMuted);
         else if (ImGui.BeginTable("RewardGrid", columns, ImGuiTableFlags.SizingStretchSame))
         {
-            foreach (var offer in page)
+            for (var i = start; i < end; i++)
             {
+                var offer = offers[i];
                 ImGui.TableNextColumn();
-                if (DrawExchangeTile(offer, browse.Selected == offer.Entry.Id)) browse.Selected = offer.Entry.Id;
+                if (DrawExchangeTile(offer, selected == offer)) { selected = offer; browse.Selected = offer.Entry.Id; }
             }
             ImGui.EndTable();
         }
 
         var pageBefore = browse.Page;
         DrawPager("RewardPages", ref browse.Page, offers.Count, pageSize);
-        if (pageBefore != browse.Page) browse.Selected = offers.ElementAtOrDefault(browse.Page * pageSize)?.Entry.Id ?? "";
-        return offers.FirstOrDefault(offer => offer.Entry.Id == browse.Selected);
+        if (pageBefore != browse.Page)
+        {
+            selected = offers.ElementAtOrDefault(browse.Page * pageSize);
+            browse.Selected = selected?.Entry.Id ?? "";
+        }
+        return selected;
     }
 
     private bool DrawExchangeTile(ExchangeOffer offer, bool selected)
@@ -231,19 +273,19 @@ public sealed partial class MainWindow
         var copy = Math.Max(1, content - art - gap);
         var nameHeight = ImGui.CalcTextSize(entry.Name, false, copy).Y;
         var headerHeight = Math.Max(art, nameHeight + gap + ImGui.CalcTextSize(offer.Price, false, copy).Y);
-        var badgeHeight = Math.Max(line, 14 * scale);
+        var badgeHeight = Math.Max(line, 16 * scale);
         var statusHeight = ImGui.CalcTextSize(offer.Status, false, content).Y;
         var height = 2 * pad + headerHeight + badgeHeight + statusHeight + 2 * gap;
         var clicked = DrawPveCardSurface("Reward##" + entry.Id, height, selected, out var min, out _, out var after);
         var hovered = ImGui.IsItemHovered();
         ImGui.SetCursorScreenPos(min + new Vector2(pad));
-        DrawExchangeArt(entry, art);
+        DrawExchangeArt(entry, art, preview: false);
         ImGui.SetCursorScreenPos(min + new Vector2(pad + art + gap, pad));
         ExchangeText(entry.Name, ImGui.GetStyle().Colors[(int)ImGuiCol.Text], copy);
         ImGui.SetCursorScreenPos(min + new Vector2(pad + art + gap, pad + nameHeight + gap));
         ExchangeText(offer.Price, offer.UsesYen ? PokemonYellow : CompanionAccent, copy);
         ImGui.SetCursorScreenPos(min + new Vector2(pad, pad + headerHeight + gap));
-        DrawExchangeTypes(entry.Types, content);
+        DrawTypeBadges(entry.Types, content);
         ImGui.SetCursorScreenPos(min + new Vector2(pad, pad + headerHeight + badgeHeight + 2 * gap));
         ExchangeText(offer.Status, ExchangeStatusColor(offer), content);
         if (hovered) ImGui.SetTooltip($"{entry.Name}\n{offer.Price}\n{offer.Status}");
@@ -314,12 +356,29 @@ public sealed partial class MainWindow
             };
             ExchangeText(category, CompanionMuted);
             ExchangeText(entry.Name, CompanionAccent);
-            DrawExchangeTypes(entry.Types, ImGui.GetContentRegionAvail().X);
+            DrawTypeBadges(entry.Types);
             ImGui.TableNextColumn();
-            DrawExchangeArt(entry, art);
+            DrawExchangeArt(entry, art, preview: true);
             ImGui.EndTable();
         }
         ImGui.PopStyleVar();
+    }
+
+    private (CollectionRewardDto Reward, PokedexDto Dex) requirementKey;
+    private sealed record FormProgress(string Key, int Count, int Found, string Missing);
+    private FormProgress[]? formProgress;
+
+    private FormProgress[] ExchangeFormProgress(CollectionRewardDto reward)
+    {
+        var key = (reward, trainer!.Pokedex);
+        if (formProgress is not null && requirementKey == key) return formProgress;
+        requirementKey = key;
+        return formProgress = reward.RequiredForms.GroupBy(form => SpeciesDisplayCatalog.Get(form)?.BaseSpecies ?? form)
+            .Select(group =>
+            {
+                var missing = group.Where(form => !IsFormRegistered(form)).Select(RequiredFormLabel).ToArray();
+                return new FormProgress(group.Key, group.Count(), group.Count() - missing.Length, string.Join(", ", missing));
+            }).ToArray();
     }
 
     private void DrawExchangeRequirements(CollectionRewardDto reward)
@@ -334,11 +393,10 @@ public sealed partial class MainWindow
         if (reward.RequiredForms.Count == 0) return;
         ImGui.Spacing();
         ExchangeText("Required registered forms", CompanionAccent);
-        foreach (var group in reward.RequiredForms.GroupBy(form => SpeciesDisplayCatalog.Get(form)?.BaseSpecies ?? form))
+        foreach (var group in ExchangeFormProgress(reward))
         {
-            var missing = group.Where(form => !IsFormRegistered(form)).ToArray();
-            var count = group.Count();
-            var found = count - missing.Length;
+            var count = group.Count;
+            var found = group.Found;
             if (ImGui.BeginTable("Forms##" + group.Key, 2, ImGuiTableFlags.SizingStretchProp))
             {
                 var art = 30 * CompanionScale;
@@ -351,7 +409,7 @@ public sealed partial class MainWindow
                 DrawProgressBar((float)found / count, new Vector2(-1, 4 * CompanionScale), "", ExpBarBlue);
                 ImGui.EndTable();
             }
-            if (missing.Length > 0) ExchangeText("Missing: " + string.Join(", ", missing.Select(RequiredFormLabel)), CompanionMuted);
+            if (group.Missing.Length > 0) ExchangeText("Missing: " + group.Missing, CompanionMuted);
         }
     }
 
@@ -431,7 +489,6 @@ public sealed partial class MainWindow
         try
         {
             var next = await InSession(plugin.Api.RedeemPrizePokemon(attempt.Request, disposeCancellation.Token));
-            RequestPokedexIfChanged(trainer?.Pokedex, next.Pokedex);
             trainer = next;
         }
         catch (UnconfirmedActionException)
@@ -462,17 +519,11 @@ public sealed partial class MainWindow
     private static Vector4 ExchangeStatusColor(ExchangeOffer offer) => offer.Complete || offer.Mode == "copy" || offer.Status == "Caught"
         ? PokemonGreen : offer.Requirement is not null ? PokemonYellow : CompanionMuted;
 
-    private void DrawExchangeArt(ExchangeEntry entry, float size)
+    private void DrawExchangeArt(ExchangeEntry entry, float size, bool preview)
     {
-        if (entry.Species is { } species) DrawPokemonIcon(species, false, new Vector2(size));
-        else DrawItemImage(entry.Id, new Vector2(size));
-    }
-
-    private void DrawExchangeTypes(string[] types, float width)
-    {
-        if (types.Length == 0) return;
-        var scale = CompanionScale;
-        DrawStarterTypeBadges(types, Math.Max(1, Math.Min(60 * scale, (width - (types.Length - 1) * 5 * scale) / types.Length)), scale);
+        if (entry.Species is not { } species) DrawItemImage(entry.Id, new Vector2(size));
+        else if (preview) DrawPokemonImage(species, false, new Vector2(size));
+        else DrawPokemonIcon(species, false, new Vector2(size));
     }
 
     private static void ExchangeText(string text, Vector4 color, float? width = null)

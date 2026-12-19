@@ -11,10 +11,16 @@ public sealed record BattleTypePreview(string Badge, string Type, string Descrip
 public static class BattleTypeHints
 {
     public static string Multiplier(double value) => value == 0.5 ? "½×" : value == 0.25 ? "¼×" : value.ToString("0.##", CultureInfo.InvariantCulture) + "×";
-    public static BattleTypePreview? Preview(MoveTypeHintsDto? hints, string modifier = "", int target = 0, bool includeDescription = true)
+    public static MoveTypeHintDto? Select(MoveTypeHintsDto? hints, string modifier)
     {
         if (hints is null) return null;
-        var hint = modifier switch { "mega" => hints.Mega, "terastallize" => hints.Terastallize, "ultra" => hints.Ultra, _ => hints.Normal };
+        if (hints.ReuseNormal?.Contains(modifier) == true) return hints.Normal;
+        return modifier switch { "mega" => hints.Mega, "terastallize" => hints.Terastallize, "ultra" => hints.Ultra, _ => hints.Normal };
+    }
+
+    public static BattleTypePreview? Preview(MoveTypeHintsDto? hints, string modifier = "", int target = 0, bool includeDescription = true)
+    {
+        var hint = Select(hints, modifier);
         if (hint is null || hint.Note == "No type preview") return null;
         if (hint.Category == "Status") return new("Status", hint.Type, includeDescription ? "Status move. No damage multiplier." : "", BattleTypeHintKind.Status);
         var count = 0; var known = 0; var value = 0d; var mixed = false;

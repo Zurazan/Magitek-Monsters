@@ -13,8 +13,14 @@ public sealed partial class MainWindow
     private BattleLogFollow? battleLogFollow;
     private IReadOnlyList<string>? battleLogSource;
     private (string Text, Vector4 Color)[] battleLogLines = [];
+    private Dictionary<(string Line, string? Previous), (string Text, Vector4 Color)>? battleLogRows;
+    private Dictionary<string, float>? battleLogRowHeights;
     private int battleLogSourceCount;
     private string battleLogOutcome = string.Empty;
+    private (string Text, Vector4 Color)[]? measuredBattleLog;
+    private ImFontPtr battleLogFont;
+    private (float Width, float Line, float Spacing) battleLogMetrics;
+    private float[] battleLogOffsets = [];
     private int pveOpponentPage;
 
 
@@ -24,20 +30,38 @@ public sealed partial class MainWindow
     private void ResetBattleLog()
     {
         battleLogFollow = null; battleLogSource = null; battleLogLines = []; battleLogSourceCount = 0; battleLogOutcome = string.Empty;
+        measuredBattleLog = null; battleLogOffsets = [];
+        battleLogRows = null; battleLogRowHeights = null;
         battleMoveEffects = null;
         moveEffectFrame = null;
+        consoleActorSource = null;
+        readConsoleActors = null;
     }
 
     private void DrawPermanentBattleLog(string id, IReadOnlyList<string> lines, float height, string outcome = "active")
     {
         battleLogFollow ??= new();
         var newBattle = battleLogFollow.Begin(trainer?.User.Id + ":" + id);
-        if (newBattle || !ReferenceEquals(battleLogSource, lines) || battleLogSourceCount != lines.Count || battleLogOutcome != outcome)
+        if (newBattle || battleLogSourceCount != lines.Count || battleLogOutcome != outcome
+            || !ReferenceEquals(battleLogSource, lines) && (battleLogSource is null || !battleLogSource.SequenceEqual(lines)))
         {
-            battleLogSource = lines; battleLogSourceCount = lines.Count; battleLogOutcome = outcome;
-            battleLogLines = lines.Select(line => (Text: FormatBattleLine(BattleResultPresentation.LogLine(line, outcome)), Color: BattleLogColor(line)))
-                .Where(line => !string.IsNullOrWhiteSpace(line.Text)).ToArray();
+            var cache = battleLogRows ??= new();
+            if (newBattle || battleLogOutcome != outcome || cache.Count > 1000) cache.Clear();
+            battleLogSourceCount = lines.Count; battleLogOutcome = outcome;
+            var rows = new List<(string Text, Vector4 Color)>(lines.Count);
+            for (var index = 0; index < lines.Count; index++)
+            {
+                var line = lines[index];
+                var previous = index > 0 && (line.StartsWith("|-mega|", StringComparison.Ordinal) || line.StartsWith("|-burst|", StringComparison.Ordinal))
+                    ? lines[index - 1] : null;
+                var key = (line, previous);
+                if (!cache.TryGetValue(key, out var row))
+                    cache[key] = row = FormatBattleLine(BattleResultPresentation.LogLine(line, outcome), previous);
+                if (!string.IsNullOrWhiteSpace(row.Text)) rows.Add(row);
+            }
+            battleLogLines = rows.ToArray();
         }
+        battleLogSource = lines;
         var start = ImGui.GetCursorPosY();
         var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         ImGui.TextColored(CompanionAccent, "Battle log");
@@ -53,79 +77,87 @@ public sealed partial class MainWindow
         ImGui.BeginChild("CompanionTurnHistory", new Vector2(0, Math.Max(1, height - (ImGui.GetCursorPosY() - start))), true);
         if (!newBattle) battleLogFollow.Observe(ImGui.GetScrollY(), ImGui.GetScrollMaxY(),
             ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem), ImGui.GetIO().MouseWheel, ImGui.IsMouseDown(ImGuiMouseButton.Left));
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(1, ImGui.GetContentRegionAvail().X - 2 * CompanionScale));
-        if (battleLogLines.Length == 0) ImGui.TextWrapped("Battle events will appear here.");
-        foreach (var line in battleLogLines)
-        {
-            ImGui.TextColored(line.Color, line.Text);
-            ImGui.Spacing();
-        }
-        ImGui.PopTextWrapPos();
+        DrawVisibleBattleLogRows();
         if (battleLogFollow.Following) ImGui.SetScrollHereY(1f);
         ImGui.EndChild();
         ImGui.PopStyleVar();
     }
 
-    private void DrawCompanionOnlineHeader(PvpProfileDto profile)
+    private void DrawVisibleBattleLogRows()
     {
-        var season = profile.Season;
-        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(12, 9) * CompanionScale);
-        if (ImGui.BeginTable("CompanionSeasonBanner", 1, ImGuiTableFlags.SizingStretchSame))
+        var width = Math.Max(1, ImGui.GetContentRegionAvail().X - 2 * CompanionScale);
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width);
+        if (battleLogLines.Length == 0) ImGui.TextWrapped("Battle events will appear here.");
+        else
         {
-            ImGui.TableNextRow(); ImGui.TableNextColumn();
-            ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(new Vector4(0.15f, 0.14f, 0.20f, 1)));
-            ImGui.TextColored(new Vector4(0.80f, 0.75f, 0.95f, 1), season.Name);
-            ImGui.TextColored(CompanionMuted, DateTimeOffset.TryParse(season.EndsAt, out var end) ? $"Season ends {end.LocalDateTime:g}" : "Open-ended preseason");
-            ImGui.EndTable();
-        }
-        ImGui.PopStyleVar();
-        ImGui.Spacing();
-        if (profile.NextRankAt is int next)
-        {
-            var required = Math.Max(1, next - profile.CurrentRankStart);
-            var earned = Math.Clamp(profile.RankPoints - profile.CurrentRankStart, 0, required);
-            ImGui.Text($"Rank {profile.Rank} / {earned:N0} of {required:N0} points to the next rank");
-            DrawProgressBar(earned / (float)required, new Vector2(-1, 7 * CompanionScale), "", ExpBarBlue);
-        }
-        else ImGui.TextColored(CompanionAccent, "Rank A / Highest rank reached");
-        ImGui.TextWrapped($"Ranked {profile.RankedWins}W / {profile.RankedLosses}L / {profile.RankedDraws}D   |   Casual {profile.CasualWins}W / {profile.CasualLosses}L / {profile.CasualDraws}D");
-        if (ImGui.CollapsingHeader("Season rules & rewards"))
-        {
-            ImGui.TextWrapped(season.Description);
-            ImGui.TextWrapped($"Win +{season.WinPoints} / Draw +{season.DrawPoints} / Loss +{season.LossPoints} points");
-            if (profile.RankTokens is { } tokens)
+            var spacing = ImGui.GetStyle().ItemSpacing.Y;
+            var metrics = (width, ImGui.GetTextLineHeight(), spacing);
+            var font = ImGui.GetFont();
+            if (!ReferenceEquals(measuredBattleLog, battleLogLines) || metrics != battleLogMetrics || font != battleLogFont)
             {
-                ImGui.Text($"Wallet: {tokens.Balance:N0} RT");
-                ImGui.TextWrapped($"Paid this season: {tokens.SeasonPaid:N0} RT / Remaining at Rank {profile.Rank}: {tokens.SeasonRemaining:N0} RT");
-                if (profile.NextRankAt is not null) ImGui.TextWrapped($"Next promotion: +{tokens.NextPromotionTokens:N0} RT / {season.PromotionRewardPercent}% paid through promotions");
-                ImGui.TextWrapped("Your wallet carries across seasons. Promotion payments count toward your final reward. Rank cannot decrease this season.");
-                foreach (var previous in tokens.History) ImGui.TextWrapped($"{previous.SeasonName} / Rank {previous.Rank} / {previous.TotalTokens:N0} RT total");
+                var heights = battleLogRowHeights ??= new(StringComparer.Ordinal);
+                if (metrics != battleLogMetrics || font != battleLogFont || heights.Count > 1000) heights.Clear();
+                measuredBattleLog = battleLogLines;
+                battleLogMetrics = metrics;
+                battleLogFont = font;
+                if (battleLogOffsets.Length != battleLogLines.Length + 1)
+                    battleLogOffsets = new float[battleLogLines.Length + 1];
+                for (var i = 0; i < battleLogLines.Length; i++)
+                {
+                    var text = battleLogLines[i].Text;
+                    if (!heights.TryGetValue(text, out var height))
+                        heights[text] = height = ImGui.CalcTextSize(text, false, width).Y;
+                    battleLogOffsets[i + 1] = battleLogOffsets[i] + MathF.Floor(height + spacing) + MathF.Floor(spacing);
+                }
             }
+
+            var top = ImGui.GetScrollY() - ImGui.GetCursorPosY();
+            var bottom = top + ImGui.GetWindowHeight();
+            var first = BattleLogRowAt(top);
+            var last = Math.Min(BattleLogRowAt(bottom) + 1, battleLogLines.Length);
+            if (first > 0) ImGui.Dummy(new Vector2(0, Math.Max(0, battleLogOffsets[first] - spacing)));
+            for (var i = first; i < last; i++)
+            {
+                var line = battleLogLines[i];
+                ImGui.TextColored(line.Color, line.Text);
+                ImGui.Spacing();
+            }
+            if (last < battleLogLines.Length)
+                ImGui.Dummy(new Vector2(0, Math.Max(0, battleLogOffsets[^1] - battleLogOffsets[last] - spacing)));
         }
-        ImGui.Spacing();
+        ImGui.PopTextWrapPos();
     }
+
+    private int BattleLogRowAt(float offset)
+    {
+        var index = Array.BinarySearch(battleLogOffsets, offset);
+        return index >= 0 ? index : Math.Max(0, ~index - 1);
+    }
+
+    private int pveView;
 
     private void DrawCompanionPveDirectory()
     {
-        ImGui.TextColored(CompanionMuted, "PVE LEAGUE");
-        var title = "Your next challenge";
-        var position = ImGui.GetCursorScreenPos();
-        ImGui.Dummy(ImGui.CalcTextSize(title) * 1.2f);
-        ImGui.GetWindowDrawList().AddText(ImGui.GetFont(), ImGui.GetFontSize() * 1.2f, position, ImGui.GetColorU32(ImGuiCol.Text), title);
-        ImGui.TextColored(CompanionMuted, "Train your team, earn badges and take on the League.");
-        ImGui.Spacing();
-        if (ImGui.BeginTabBar("PveLeagueSections", ImGuiTabBarFlags.FittingPolicyResizeDown))
+        var resetScroll = openRegionalLeagueTab;
+        if (openRegionalLeagueTab)
         {
-            if (ImGui.BeginTabItem("Trainer circuit")) { DrawPveTrainerBoard(); ImGui.EndTabItem(); }
-            if (ImGui.BeginTabItem("Regional Leagues", openRegionalLeagueTab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
-            {
-                if (openRegionalLeagueTab) { ImGui.SetScrollY(0); openRegionalLeagueTab = false; }
-                DrawRegionalLeagues();
-                ImGui.EndTabItem();
-            }
-            if (ImGui.BeginTabItem("Special trials")) { DrawSpecialTrials(); ImGui.EndTabItem(); }
-            ImGui.EndTabBar();
+            pveView = 1;
+            openRegionalLeagueTab = false;
         }
+        var previous = pveView;
+        DrawPveDirectoryHeader();
+        if (ImGui.BeginChild("PveLeagueBoard", Vector2.Zero, false))
+        {
+            if (resetScroll || previous != pveView) ImGui.SetScrollY(0);
+            switch (pveView)
+            {
+                case 1: DrawRegionalLeagues(); break;
+                case 2: DrawSpecialTrials(); break;
+                case 3: DrawCommunityLeague(); break;
+                default: DrawPveTrainerBoard(); break;
+            }
+        }
+        ImGui.EndChild();
         DrawPveChallengeSetup();
     }
 }

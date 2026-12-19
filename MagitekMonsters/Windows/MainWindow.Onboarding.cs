@@ -201,10 +201,9 @@ public sealed partial class MainWindow
         ImGui.SetCursorScreenPos(min + new Vector2((size.X - spriteSize) / 2, 16 * scale));
         DrawPokemonImage(candidate.Species, false, new Vector2(spriteSize));
         DrawOnboardingText(min, size.X, 118 * scale, candidate.Species, new Vector4(0.93f, 0.93f, 0.95f, 1), scale);
-        var badgeWidth = Math.Max(1, Math.Min(75 * scale, (size.X - 16 * scale - (types.Length - 1) * 5 * scale) / types.Length));
-        var badgeRowWidth = types.Length * badgeWidth + (types.Length - 1) * 5 * scale;
+        var badgeRowWidth = BattleLayout.Types(size.X - 16 * scale, scale, types.Length).Width;
         ImGui.SetCursorScreenPos(min + new Vector2((size.X - badgeRowWidth) / 2, 143 * scale));
-        DrawStarterTypeBadges(types, badgeWidth, scale);
+        DrawTypeBadges(types, badgeRowWidth);
         DrawOnboardingText(min, size.X, 175 * scale, selected ? "Selected partner" : "Select partner", selected ? OnboardingBlue : OnboardingMuted, scale);
         if (preview?.RegionalFinal is not null)
         {
@@ -258,10 +257,9 @@ public sealed partial class MainWindow
         DrawPokemonImage(stage.Species, false, new Vector2(spriteSize));
         DrawOnboardingText(min, width, 96 * scale, regional ? $"Hisuian\n{stage.Species.Replace("-Hisui", string.Empty)}" : stage.Species,
             new Vector4(0.93f, 0.93f, 0.95f, 1), scale);
-        var badgeWidth = Math.Max(1, Math.Min(54 * scale, (width - 8 * scale - (stage.Types.Length - 1) * 5 * scale) / stage.Types.Length));
-        var rowWidth = stage.Types.Length * badgeWidth + (stage.Types.Length - 1) * 5 * scale;
+        var rowWidth = BattleLayout.Types(width - 8 * scale, scale, stage.Types.Length).Width;
         ImGui.SetCursorScreenPos(min + new Vector2((width - rowWidth) / 2, 135 * scale));
-        DrawStarterTypeBadges(stage.Types, badgeWidth, scale);
+        DrawTypeBadges(stage.Types, rowWidth);
         ImGui.SetCursorScreenPos(after);
     }
 
@@ -282,19 +280,6 @@ public sealed partial class MainWindow
             y += ImGui.GetTextLineHeight();
         }
         draw.PopClipRect();
-    }
-
-    private void DrawStarterTypeBadges(IReadOnlyList<string> types, float width, float scale)
-    {
-        for (var index = 0; index < types.Count; index++)
-        {
-            if (index > 0) ImGui.SameLine(0, 5 * scale);
-            var path = plugin.Assets.TypeBadge(types[index]);
-            var texture = path.Length == 0 ? null : Plugin.TextureProvider.GetFromFile(path).GetWrapOrDefault();
-            if (texture is not null) ImGui.Image(texture.Handle, new Vector2(width, width * texture.Height / texture.Width));
-            else DrawClippedText(types[index], width, TypeColor(types[index]));
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(types[index]);
-        }
     }
 
     private static bool DrawOnboardingPrimary(string label, Vector2 size)
@@ -319,7 +304,7 @@ public sealed partial class MainWindow
         ImGui.Separator();
         ImGui.Text(selected.Species);
         DrawPokemonImage(selected.Species, false, new Vector2(112 * scale));
-        DrawStarterTypeBadges(preview?.Stages[0].Types ?? [selected.Type], 75 * scale, scale);
+        DrawTypeBadges(preview?.Stages[0].Types ?? [selected.Type]);
         ImGui.TextWrapped($"Ready to begin with {selected.Species}?");
         ImGui.TextWrapped("This is a permanent choice. The other starters remain obtainable.");
         if (DrawConfirmationActions("Begin adventure", OnboardingBlue, busy, "Keep looking", () => confirmStarter = false))

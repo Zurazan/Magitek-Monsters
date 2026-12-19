@@ -11,15 +11,15 @@ public sealed record TeamAnalysisMember(string Id, string Name, string Species, 
 public sealed record TeamDefenseValue(TeamAnalysisMember Member, double? Multiplier, string Source);
 public sealed record TeamDefenseRow(string Type, IReadOnlyList<TeamDefenseValue> Members)
 {
-    public int Weak => Members.Count(value => value.Multiplier > 1);
-    public int Resistant => Members.Count(value => value.Multiplier is > 0 and < 1);
-    public int Immune => Members.Count(value => value.Multiplier == 0);
+    public int Weak { get; } = Members.Count(value => value.Multiplier > 1);
+    public int Resistant { get; } = Members.Count(value => value.Multiplier is > 0 and < 1);
+    public int Immune { get; } = Members.Count(value => value.Multiplier == 0);
 }
 public sealed record TeamCoverageValue(TeamAnalysisMember Member, string Move, double Multiplier);
 public sealed record TeamCoverageRow(string Type, IReadOnlyList<TeamCoverageValue> Members)
 {
-    public int SuperEffective => Members.Count(value => value.Multiplier > 1);
-    public double Best => Members.Count == 0 ? 0 : Members.Max(value => value.Multiplier);
+    public int SuperEffective { get; } = Members.Count(value => value.Multiplier > 1);
+    public double Best { get; } = Members.Count == 0 ? 0 : Members.Max(value => value.Multiplier);
 }
 public sealed record TeamAnalysisReport(IReadOnlyList<TeamAnalysisMember> Members, IReadOnlyList<TeamDefenseRow> Defense,
     IReadOnlyList<TeamCoverageRow> Offense, int MissingMembers, int UnknownDefenders, int UnknownMoves);
@@ -191,7 +191,8 @@ public static class TeamAnalysis
             }
             if (id == "ragingbull") type = Key(pokemon.DisplaySpecies) switch {
                 var species when species.Contains("blaze", StringComparison.Ordinal) => "Fire",
-                var species when species.Contains("aqua", StringComparison.Ordinal) => "Water", _ => "Normal" };
+                var species when species.Contains("aqua", StringComparison.Ordinal) => "Water",
+                var species when species.Contains("combat", StringComparison.Ordinal) => "Fighting", _ => "Normal" };
             if (id == "ivycudgel") type = item switch { "wellspringmask"=>"Water", "hearthflamemask"=>"Fire", "cornerstonemask"=>"Rock", _=>"Grass" };
             if (id == "terablast") notes.Add("Tera Blast uses its pre-Terastallization type here.");
             if (!NoConversion.Contains(id))

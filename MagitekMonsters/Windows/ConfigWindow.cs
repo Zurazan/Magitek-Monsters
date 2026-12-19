@@ -42,7 +42,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var typeHints = configuration.MoveTypeHintsEnabled;
         if (ImGui.Checkbox("Move type effectiveness badges", ref typeHints)) { configuration.MoveTypeHintsEnabled = typeHints; configuration.Save(); }
         var moveAnimations = configuration.BattleMoveAnimationsEnabled;
-        if (ImGui.Checkbox("Battle animations", ref moveAnimations)) { configuration.BattleMoveAnimationsEnabled = moveAnimations; configuration.Save(); }
+        if (ImGui.Checkbox("Battle and miniature animations", ref moveAnimations)) { configuration.BattleMoveAnimationsEnabled = moveAnimations; configuration.Save(); }
         ImGui.Spacing();
         DrawBattleLogs();
         ImGui.Spacing();
@@ -71,6 +71,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.Separator();
         ImGui.Text("Battle logs");
         DrawLogRetention();
+        if (battleLogs.WriteStatus is { } writeStatus) ImGui.TextWrapped(writeStatus);
         var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         if (ImGui.Button("Open logs folder")) OpenLogPath(battleLogs.LogDirectory, directory: true);
         MainWindow.SameLineIfFits("Open latest log", right);

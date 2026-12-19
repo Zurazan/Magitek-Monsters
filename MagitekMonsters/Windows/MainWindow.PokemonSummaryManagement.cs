@@ -1,183 +1,180 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Models;
+using MagitekMonsters.Services;
 
 namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private enum PokemonTrainingTool { RareCandy, BottleCap, GoldBottleCap, Evs, NatureAndAbility, Tera, Gigantamax }
-
-    private static readonly string[] PokemonTrainingTools =
-        ["Rare Candy", "Bottle Cap", "Gold Bottle Cap", "EV training", "Nature & ability", "Tera type", "Gigantamax"];
-
+    private enum PokemonTrainingTool { BottleCap, Evs, RareCandy, Nature, Ability, Tera, Gigantamax, GoldBottleCap }
+    private static readonly string[] PokemonTrainingTools = ["IVs", "EVs", "Level", "Nature", "Ability", "Tera type", "G-Max"];
+    private static readonly string[] IvTargets = ["Min (0)", "Max (31)"];
     private PokemonTrainingTool pokemonTrainingTool;
-    private string? summaryHeldItem;
-    private int summaryIv = -1;
+    private int summaryStat, summaryIvTarget;
+    private bool summaryGold;
+    private string? summaryMint, summaryAbilityItem, summaryTera;
 
-    private void DrawPokemonSummaryManagement(PokemonDto pokemon, bool locked)
+    private void ResetSummaryEditors()
     {
-        if (pokemonSummaryPanel == PokemonSummaryPanel.Evolution)
-        {
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.TextColored(CompanionAccent, "Evolution & forms");
-            FocusPokemonSummarySection(PokemonSummaryPanel.Evolution);
-            ImGui.BeginDisabled(locked);
-            DrawEvolutionCare(pokemon);
-            DrawCompanionEvolutionRoutes(pokemon);
-            DrawAlcremieDetails(pokemon);
-            DrawRareEvolutionDetails(pokemon);
-            DrawPokemonForms(pokemon);
-            DrawPokemonFusion(pokemon);
-            ImGui.EndDisabled();
-            if (DrawAccentButton("Close evolution details", Vector2.Zero, CompanionMuted)) ClosePokemonSummaryPanel();
-        }
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        if (DrawPokemonSummarySection("Held item", HeldItemName(pokemon.HeldItem), PokemonSummaryPanel.HeldItem))
-        {
-            ImGui.BeginDisabled(locked);
-            DrawHeldItemManagement(pokemon);
-            ImGui.EndDisabled();
-        }
-        if (DrawPokemonSummarySection("Training", "Level, EVs, IVs, nature, ability, Tera", PokemonSummaryPanel.Training))
-            DrawPokemonSummaryTraining(pokemon, locked);
+        summaryHeldItem = summaryMint = summaryAbilityItem = summaryTera = null;
+        heldSource = null;
+        filteredHeld = [];
+        heldSearch = "";
+        heldFilter = heldPage = evStatIndex = 0;
+        mintSource = null;
+        mintInventory = null;
+        ownedMints = [];
+        evTrainingQuantity = 1;
+        manualEvItem = null;
+        summaryStat = -1;
+        summaryIvTarget = 31;
+        summaryGold = false;
+        pokemonTrainingTool = PokemonTrainingTool.BottleCap;
+        ResetSummaryMoves();
+        ResetEvTrainingPlanner();
     }
 
-    private bool DrawPokemonSummarySection(string label, string detail, PokemonSummaryPanel panel)
+    private void SelectTrainingTool(PokemonTrainingTool tool, string? itemId = null)
     {
-        var open = pokemonSummaryPanel == panel;
-        ImGui.SetNextItemOpen(open, ImGuiCond.Always);
-        var heading = $"{label}  /  {detail}";
-        var padding = ImGui.GetFrameHeight() + 2 * ImGui.GetStyle().FramePadding.X;
-        if (ImGui.CalcTextSize(heading).X + padding > ImGui.GetContentRegionAvail().X) heading = label;
-        var expanded = ImGui.CollapsingHeader($"{heading}##Summary{panel}");
-        if (open != expanded)
+        ShowSummaryPanel(PokemonSummaryPanel.Training);
+        summaryGold = tool == PokemonTrainingTool.GoldBottleCap;
+        pokemonTrainingTool = summaryGold ? PokemonTrainingTool.BottleCap : tool;
+        summaryIvTarget = 31;
+        if (tool == PokemonTrainingTool.Evs) manualEvTraining = itemId != null;
+        if (itemId is null) return;
+        if (tool == PokemonTrainingTool.Nature) summaryMint = itemId;
+        if (tool == PokemonTrainingTool.Ability) summaryAbilityItem = itemId;
+        if (tool == PokemonTrainingTool.Evs)
         {
-            ClosePokemonSummaryPanel();
-            if (expanded) pokemonSummaryPanel = panel;
+            manualEvItem = itemId;
+            var stat = CatalogItem(itemId)?.TrainingEffect?.Stat;
+            evStatIndex = Math.Max(0, Array.FindIndex(BuildStats, x => x.Id == stat));
         }
-        FocusPokemonSummarySection(panel);
-        return expanded;
-    }
-
-    private string HeldItemName(string itemId) =>
-        itemId.Length == 0 ? "None" : itemCatalog.FirstOrDefault(item => item.Id == itemId)?.Name ?? itemId;
-
-    private void DrawHeldItemManagement(PokemonDto pokemon)
-    {
-        var available = GetHeldItems();
-        var current = pokemon.HeldItem;
-        var selected = summaryHeldItem ?? current;
-        if (selected != current && selected.Length > 0 && !available.Any(item => item.Id == selected))
-            selected = current;
-        ImGui.TextUnformatted("Equipment");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##HeldItemSelection", HeldItemName(selected)))
-        {
-            if (ImGui.Selectable("None", selected.Length == 0)) summaryHeldItem = selected = string.Empty;
-            if (current.Length > 0 && ImGui.Selectable($"{HeldItemName(current)} (equipped)##CurrentHeld", current == selected))
-                summaryHeldItem = selected = current;
-            foreach (var item in available)
-            {
-                if (item.Id != current && ImGui.Selectable($"{item.Name} ×{InventoryCount(item.Id)}##Held{item.Id}", item.Id == selected))
-                    summaryHeldItem = selected = item.Id;
-            }
-            ImGui.EndCombo();
-        }
-        if (available.Count == 0) ImGui.TextWrapped("No held items are currently in your Bag.");
-        ImGui.BeginDisabled(selected == current);
-        if (DrawAccentButton("Save held item", Vector2.Zero, PokemonGreen))
-        {
-            var itemId = selected.Length == 0 ? null : selected;
-            Run(() => SetHeldItem(pokemon.Id, itemId), itemId is null ? "Returning held item to the Bag..." : $"Equipping {HeldItemName(itemId)}...");
-        }
-        ImGui.EndDisabled();
-        DrawMegaEvolutionGuide(pokemon);
     }
 
     private void DrawPokemonSummaryTraining(PokemonDto pokemon, bool locked)
     {
-        var tool = (int)pokemonTrainingTool;
-        ImGui.TextUnformatted("Training option");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.Combo("##PokemonTrainingOption", ref tool, PokemonTrainingTools, PokemonTrainingTools.Length))
-        {
-            pokemonTrainingTool = (PokemonTrainingTool)tool;
-            summaryIv = -1;
-        }
-        DrawTeamBuildingSummary(pokemon);
+        var build = GetPokemonBuild(pokemon);
+        var showMax = build?.CanGigantamax == true || pokemonTrainingTool == PokemonTrainingTool.Gigantamax;
+        var index = SummarySegments("TrainingTool", PokemonTrainingTools, (int)pokemonTrainingTool, showMax ? 7 : 6);
+        if (index >= 0) SelectTrainingTool((PokemonTrainingTool)index);
         ImGui.BeginDisabled(locked || busy);
         switch (pokemonTrainingTool)
         {
-            case PokemonTrainingTool.RareCandy: DrawRareCandyTraining(pokemon); break;
-            case PokemonTrainingTool.BottleCap: DrawIvTraining(pokemon, gold: false); break;
-            case PokemonTrainingTool.GoldBottleCap: DrawIvTraining(pokemon, gold: true); break;
+            case PokemonTrainingTool.BottleCap: DrawIvTraining(pokemon, build); break;
             case PokemonTrainingTool.Evs: DrawEvTraining(pokemon); break;
-            case PokemonTrainingTool.NatureAndAbility: DrawNatureAndAbilityTraining(pokemon); break;
-            case PokemonTrainingTool.Tera: DrawTeraTraining(pokemon); break;
-            case PokemonTrainingTool.Gigantamax: DrawGigantamaxTraining(pokemon); break;
+            case PokemonTrainingTool.RareCandy: DrawRareCandyTraining(pokemon); break;
+            case PokemonTrainingTool.Nature: DrawMintTraining(pokemon); break;
+            case PokemonTrainingTool.Ability: DrawAbilityTraining(pokemon, build); break;
+            case PokemonTrainingTool.Tera: DrawTeraTraining(pokemon, build); break;
+            case PokemonTrainingTool.Gigantamax: DrawGigantamaxTraining(pokemon, build); break;
         }
         ImGui.EndDisabled();
-        if (pokemonTrainingTool == PokemonTrainingTool.Evs) DrawEvTrainingConfirmation(pokemon);
     }
 
-    private void DrawIvTraining(PokemonDto pokemon, bool gold)
+    private void DrawSummaryStats(PokemonDto pokemon, PokemonBuildDto? build, bool selectable)
     {
-        const int maxIv = 31;
-        var itemId = gold ? "goldbottlecap" : "bottlecap";
-        var itemName = gold ? "Gold Bottle Cap" : "Bottle Cap";
-        var owned = InventoryCount(itemId);
-        ImGui.TextWrapped($"{itemName} ×{owned}");
-        ImGui.TextWrapped(gold ? "Max all six IVs." : "Choose the IV to max.");
-
-        if (gold)
+        if (!ImGui.BeginTable("SummaryStats", 4, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp)) return;
+        ImGui.TableSetupColumn("Stat", ImGuiTableColumnFlags.WidthStretch, 1.4f);
+        ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.WidthStretch, 1);
+        ImGui.TableSetupColumn("IV / 31", ImGuiTableColumnFlags.WidthStretch, 1);
+        ImGui.TableSetupColumn("EV", ImGuiTableColumnFlags.WidthStretch, .7f);
+        ImGui.TableHeadersRow();
+        for (var i = 0; i < BuildStats.Length; i++)
         {
-            if (ImGui.BeginTable("GoldIvPreview", ImGui.GetContentRegionAvail().X >= 330 * CompanionScale ? 3 : 2, ImGuiTableFlags.SizingStretchSame))
+            var stat = BuildStats[i];
+            var iv = pokemon.Ivs.GetValueOrDefault(stat.Id);
+            var row = (selectable ? 43 : 32) * CompanionScale;
+            ImGui.TableNextRow(ImGuiTableRowFlags.None, row);
+            ImGui.TableNextColumn();
+            var y = ImGui.GetCursorPosY() + Math.Max(0, (row - ImGui.GetTextLineHeight()) / 2 - ImGui.GetStyle().CellPadding.Y);
+            if (selectable && !summaryGold)
             {
-                foreach (var stat in BuildStats)
+                var selected = summaryStat == i;
+                var height = row - 2 * ImGui.GetStyle().CellPadding.Y;
+                var pos = ImGui.GetCursorScreenPos();
+                ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(.16f, .22f, .32f, 1));
+                if (ImGui.Selectable($"##Iv{stat.Id}", selected, ImGuiSelectableFlags.SpanAllColumns, new Vector2(0, height)))
                 {
-                    ImGui.TableNextColumn();
-                    var value = pokemon.Ivs.GetValueOrDefault(stat.Id);
-                    ImGui.TextWrapped(value == maxIv ? $"{stat.Label}  {maxIv}" : $"{stat.Label}  {value} → {maxIv}");
+                    if (summaryStat != i) summaryIvTarget = 31;
+                    summaryStat = i;
                 }
-                ImGui.EndTable();
+                ImGui.PopStyleColor();
+                var draw = ImGui.GetWindowDrawList();
+                if (selected) draw.AddRectFilled(pos, pos + new Vector2(3 * CompanionScale, height), ImGui.GetColorU32(CompanionAccent));
+                draw.AddText(pos + new Vector2(9 * CompanionScale, (height - ImGui.GetTextLineHeight()) / 2),
+                    selected ? ImGui.GetColorU32(CompanionAccent) : ImGui.GetColorU32(ImGuiCol.Text), stat.Label);
             }
-        }
-        else
-        {
-            ImGui.SetNextItemWidth(-1);
-            var label = summaryIv < 0 ? "Choose a stat" : BuildStats[summaryIv].Label;
-            if (ImGui.BeginCombo("##BottleCapStat", label))
+            else { ImGui.SetCursorPosY(y); ImGui.TextUnformatted(stat.Label); }
+            if (ImGui.IsItemHovered())
             {
-                for (var index = 0; index < BuildStats.Length; index++)
-                {
-                    var stat = BuildStats[index];
-                    var iv = pokemon.Ivs.GetValueOrDefault(stat.Id);
-                    ImGui.BeginDisabled(iv >= maxIv);
-                    if (ImGui.Selectable($"{stat.Label} ({iv}/{maxIv})", summaryIv == index)) summaryIv = index;
-                    ImGui.EndDisabled();
-                }
-                ImGui.EndCombo();
+                var lv50 = build?.Level50Stats.GetValueOrDefault(stat.Id) ?? TrainingPreview.Stat(pokemon, stat.Id, level: 50);
+                ImGui.SetTooltip(stat.Description + (lv50 is null ? "" : $"\nLv. 50 / {lv50} before battle effects"));
             }
+            ImGui.TableNextColumn(); ImGui.SetCursorPosY(y);
+            var value = build?.Stats.GetValueOrDefault(stat.Id) ?? TrainingPreview.Stat(pokemon, stat.Id);
+            ImGui.TextUnformatted(value?.ToString() ?? "?");
+            ImGui.TableNextColumn(); ImGui.SetCursorPosY(y);
+            if (selectable && summaryGold && iv != 31) ImGui.TextColored(PokemonGreen, $"{iv} {SummaryArrow} 31");
+            else if (iv == 31) ImGui.TextColored(PokemonGreen, "31");
+            else ImGui.TextUnformatted(iv.ToString());
+            ImGui.TableNextColumn(); ImGui.SetCursorPosY(y);
+            ImGui.TextUnformatted(pokemon.Evs.GetValueOrDefault(stat.Id).ToString());
         }
+        ImGui.EndTable();
+    }
 
-        var anyImperfect = BuildStats.Any(stat => pokemon.Ivs.GetValueOrDefault(stat.Id) < maxIv);
-        var target = !gold && summaryIv >= 0 ? BuildStats[summaryIv].Id : null;
-        var canTrain = gold ? anyImperfect : target is not null && pokemon.Ivs.GetValueOrDefault(target) < maxIv;
-        if (!anyImperfect) ImGui.TextDisabled("All six IVs are already perfect.");
-        else if (!gold && target is not null)
+    private static void DrawStatDelta(int? current, int? target)
+    {
+        if (current is null || target is null) ImGui.TextDisabled("?");
+        else if (current == target) ImGui.TextUnformatted(current.ToString()!);
+        else ImGui.TextColored(target > current ? PokemonGreen : PokemonOrange, $"{current} {SummaryArrow} {target}");
+    }
+
+    private void DrawIvTraining(PokemonDto pokemon, PokemonBuildDto? build)
+    {
+        if (summaryStat < 0) summaryStat = Math.Max(0, Array.FindIndex(BuildStats, s => pokemon.Ivs.GetValueOrDefault(s.Id) < 31));
+        var regular = InventoryCount("bottlecap");
+        var gold = InventoryCount("goldbottlecap");
+        SummaryColumns("IvColumns", () =>
         {
-            var value = pokemon.Ivs.GetValueOrDefault(target);
-            ImGui.TextWrapped(value >= maxIv ? "This IV is already perfect." : $"{BuildStats[summaryIv].Label} IV  {value} → {maxIv}");
-        }
-        ImGui.BeginDisabled(owned <= 0 || !canTrain);
-        if (DrawAccentButton($"Use {itemName}", Vector2.Zero, PokemonGreen))
-            Run(() => UseTrainingItem(pokemon.Id, itemId, target), $"Using {itemName}...");
-        ImGui.EndDisabled();
+            DrawSummaryStats(pokemon, build, true);
+            var choice = SummarySegments("Cap", [$"Bottle Cap ×{regular}", $"Gold ×{gold}"], summaryGold ? 1 : 0);
+            if (choice >= 0) { summaryGold = choice == 1; summaryIvTarget = 31; }
+        }, bottom =>
+        {
+            if (summaryGold)
+            {
+                var count = BuildStats.Count(s => pokemon.Ivs.GetValueOrDefault(s.Id) < 31);
+                SummaryItemHeading("goldbottlecap", "Gold Bottle Cap", $"{gold} in Bag");
+                ImGui.Separator();
+                ImGui.TextWrapped(count == 0 ? "All six IVs are already perfect." : $"Raises {count} IVs to 31, including any set to 0.");
+                if (SummaryApply("Use 1 Gold Bottle Cap", gold > 0 && count > 0, pokemon.Ivs.ContainsValue(0), bottom))
+                    Run(() => UseTrainingItem(pokemon.Id, "goldbottlecap", null), "Using Gold Bottle Cap...");
+                return;
+            }
+
+            var stat = BuildStats[summaryStat];
+            var current = pokemon.Ivs.GetValueOrDefault(stat.Id);
+            SummaryItemHeading("bottlecap", stat.Label, "Bottle Cap");
+            var choice = SummarySegments("IvTarget", IvTargets, summaryIvTarget == 0 ? 0 : 1);
+            if (choice >= 0) summaryIvTarget = choice == 0 ? 0 : 31;
+            var target = summaryIvTarget;
+            ImGui.Separator();
+            ImGui.TextColored(CompanionAccent, $"{stat.Label} IV");
+            DrawStatDelta(current, target);
+            ImGui.TextColored(CompanionAccent, $"Stat at Lv. {pokemon.Level}");
+            DrawStatDelta(build?.Stats.GetValueOrDefault(stat.Id) ?? TrainingPreview.Stat(pokemon, stat.Id),
+                TrainingPreview.Stat(pokemon, stat.Id, iv: target));
+            ImGui.Separator();
+            ImGui.TextWrapped(current == target ? $"Already at {target}. Choose a different stat or target."
+                : regular == 0 ? "You need a Bottle Cap from the Battle Frontier." : "Uses 1 Bottle Cap. Only this IV changes.");
+            if (SummaryApply($"Set {stat.Label} IV to {target}", regular > 0 && current != target, target == 0, bottom))
+                Run(() => UseTrainingItem(pokemon.Id, "bottlecap", stat.Id, targetIv: target == 0 ? 0 : null), "Using Bottle Cap...");
+        });
     }
 }

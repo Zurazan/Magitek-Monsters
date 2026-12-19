@@ -28,7 +28,10 @@ public sealed record TrainerCardTitle(string Id, string Name, string Requirement
 public sealed record TrainerCardBadge(string Id, string Name, string Detail, string Mark);
 public sealed record TrainerCardAwardCosmetic(string Id, string Name, string Category, string TitleId);
 public sealed record TrainerCardView(PokemonDto? Partner, TrainerCardTitle Title, int Color,
-    IReadOnlyList<TrainerCardBadge> Badges, IReadOnlyList<TrainerCardBadge> EarnedBadges, string? BackgroundId = null, string? FoilId = null);
+    IReadOnlyList<TrainerCardBadge> Badges, IReadOnlyList<TrainerCardBadge> EarnedBadges, string? BackgroundId = null, string? FoilId = null)
+{
+    [JsonIgnore] public IReadOnlyList<TrainerCardTitle> Titles { get; init; } = [];
+}
 
 public static class TrainerCard
 {
@@ -80,11 +83,11 @@ public static class TrainerCard
 
     public static TrainerProfileDto Profile(TrainerSnapshotDto trainer, TrainerCardView card)
     {
-        return new() { TrainerId = trainer.User.TrainerId, VanityCode = trainer.User.VanityCode, DisplayName = trainer.User.DisplayName,
+        return new() { TrainerId = trainer.User.TrainerId, VanityCode = trainer.User.VanityCode, DisplayName = trainer.User.VanityCode ?? trainer.User.TrainerId,
             TitleId = card.Title.Id, Title = card.Title.Name, Color = card.Color, Badges = card.Badges.ToList(),
             BackgroundId = card.BackgroundId, FoilId = card.FoilId,
             Partner = card.Partner is null ? null : new() { Species = card.Partner.Species, Form = card.Partner.Form,
-                Nickname = card.Partner.Nickname, Level = card.Partner.Level, Shiny = card.Partner.Shiny },
+                Nickname = card.Partner.Nickname, Level = card.Partner.Level, Shiny = card.Partner.Shiny, Gender = card.Partner.Gender },
             RegisteredSpecies = trainer.CollectionPoints.RegisteredSpecies, ShinySpecies = trainer.Pokedex.ShinyCaught,
             TrainerWins = trainer.PveProgress.TotalWins, FrontierWins = trainer.Frontier.LifetimeWins };
     }
@@ -97,8 +100,10 @@ public static class TrainerCard
             : second.BadgeIds is not null && first.BadgeIds.SequenceEqual(second.BadgeIds, StringComparer.Ordinal));
 
     public static bool Valid(TrainerSnapshotDto trainer, TrainerCardPreferences preferences, IReadOnlyList<RegionalLeagueDto>? regions = null)
+        => Valid(preferences, Resolve(trainer, preferences, regions), regions);
+
+    public static bool Valid(TrainerCardPreferences preferences, TrainerCardView card, IReadOnlyList<RegionalLeagueDto>? regions)
     {
-        var card = Resolve(trainer, preferences, regions);
         var badges = preferences.BadgeIds?.Select(id => TrainerLeagueRecords.BadgeId(id, regions ?? [])).ToArray() ?? [];
         return preferences.Color >= 0 && preferences.Color < ColorNames.Count && card.Title.Id == preferences.TitleId
             && (preferences.FeaturedPokemonId.Length == 0 || card.Partner?.Id == preferences.FeaturedPokemonId)
@@ -116,9 +121,18 @@ public static class TrainerCard
         return preferences;
     }
 
+    public static IReadOnlyList<TrainerCardBadge> Podium { get; } =
+    [
+        new("podium-gold", "Season Champion", "Finish first in a ranked season.", "1"),
+        new("podium-silver", "Runner-up", "Finish second in a ranked season.", "2"),
+        new("podium-bronze", "Third place", "Finish third in a ranked season.", "3")
+    ];
+
     public static IReadOnlyList<TrainerCardTitle> Titles(TrainerSnapshotDto trainer, IReadOnlyList<RegionalLeagueDto>? regions = null)
+        => BuildTitles(trainer, TrainerLeagueRecords.Resolve(trainer, regions ?? []));
+
+    private static IReadOnlyList<TrainerCardTitle> BuildTitles(TrainerSnapshotDto trainer, IReadOnlyList<TrainerLeagueRecord> leagues)
     {
-        var leagues = TrainerLeagueRecords.Resolve(trainer, regions ?? []);
         var titles = new List<TrainerCardTitle>
         {
         new("trainer", "Pokémon Trainer", "Choose your first partner.", true),
@@ -131,6 +145,9 @@ public static class TrainerCard
         new("badges", "Badge Collector", "Earn every Gym badge required by one regional League lineup.", leagues.Any(league => league.CompletedChallenge(badgesOnly: true))),
         new("island-challenger", "Island Challenger", "Complete an Alola lineup's trials and grand trials.", leagues.Any(league => league.Region.Format == "trials" && league.CompletedChallenge()))
         };
+        titles.AddRange(trainer.Pokedex.Journal.Awards.Select(award =>
+            new TrainerCardTitle(award.Id, award.Name, award.Requirement, award.Earned)));
+        titles.Add(new("season-champion", "Season Champion", "Finish first in a ranked season.", trainer.TitleIds.Contains("podium-gold")));
         titles.AddRange(SpecialTitles.Select(title => new TrainerCardTitle(title.Id, title.Name, title.Requirement,
             trainer.TitleIds.Contains(title.Id, StringComparer.Ordinal))));
         titles.AddRange(leagues.Select(league => new TrainerCardTitle("champion:" + league.Region.Id,
@@ -140,15 +157,32 @@ public static class TrainerCard
         return titles;
     }
 
+    public static TrainerCardBadge? CommunityRibbon(string opponentId)
+    {
+        if (!opponentId.StartsWith("community-s", StringComparison.Ordinal) || !opponentId.EndsWith("-champion", StringComparison.Ordinal)) return null;
+        var season = opponentId["community-s".Length..^"-champion".Length];
+        if (season.Length == 0 || season[0] == '0' || !season.All(char.IsAsciiDigit)) return null;
+        return new($"community:s{season}", $"Community League / Season {season}", $"Defeat the Season {season} Community League Champion.", "C");
+    }
+
+    public static PokemonDto? ResolvePartner(TrainerSnapshotDto trainer, string? id)
+    {
+        if (!string.IsNullOrEmpty(id))
+        {
+            var featured = trainer.Party.FirstOrDefault(p => p.Id == id) ?? trainer.Storage.FirstOrDefault(p => p.Id == id);
+            if (featured is not null) return featured;
+        }
+        return trainer.Party.OrderBy(p => p.PartySlot).FirstOrDefault() ?? trainer.Storage.FirstOrDefault();
+    }
+
     public static TrainerCardView Resolve(TrainerSnapshotDto trainer, TrainerCardPreferences preferences, IReadOnlyList<RegionalLeagueDto>? regions = null)
     {
-        var owned = trainer.Party.Concat(trainer.Storage).ToList();
-        var partner = owned.FirstOrDefault(entry => entry.Id == preferences.FeaturedPokemonId)
-            ?? trainer.Party.OrderBy(entry => entry.PartySlot).FirstOrDefault() ?? owned.FirstOrDefault();
-        var titles = Titles(trainer, regions);
+        var partner = ResolvePartner(trainer, preferences.FeaturedPokemonId);
+        var leagues = TrainerLeagueRecords.Resolve(trainer, regions ?? []);
+        var titles = BuildTitles(trainer, leagues);
         var title = titles.FirstOrDefault(entry => entry.Id == preferences.TitleId && entry.Unlocked) ?? titles[0];
         var earned = new List<TrainerCardBadge>();
-        foreach (var league in TrainerLeagueRecords.Resolve(trainer, regions ?? []))
+        foreach (var league in leagues)
         {
             if (league.Champion) earned.Add(new("champion:" + league.Region.Id, league.Region.Name + " Champion", "Completed a full regional League lineup.", "C"));
             foreach (var slot in league.Milestones.Where(slot => slot.Earned))
@@ -156,18 +190,22 @@ public static class TrainerCard
                     (slot.Definition.Kind switch { "trial" => "Island trial", "grand-trial" => "Grand trial", _ => "Gym badge" }) + " earned in " + league.Region.Name + ".",
                     slot.Definition.Kind switch { "trial" => "T", "grand-trial" => "K", _ => "G" }));
         }
+        earned.AddRange(trainer.PveProgress.DefeatedOpponentIds.Select(CommunityRibbon).OfType<TrainerCardBadge>());
         foreach (var achievement in trainer.Frontier.Achievements.Where(entry => entry.Completed))
             earned.Add(new("frontier:" + achievement.Id, achievement.Name, "Frontier achievement", "F"));
         foreach (var objective in trainer.CollectionPoints.Objectives.Where(entry => entry.Completed))
             earned.Add(new("collection:" + objective.Id, objective.Name, "Collection objective completed", "C"));
         if (trainer.StarterChosen) earned.Add(new("partner", "First partner", "Your journey began with your first Pokémon.", "P"));
+        foreach (var award in trainer.Pokedex.Journal.Awards.Where(award => award.Earned))
+            earned.Add(new("habitat:" + award.Id, award.Name, award.Requirement, "H"));
+        earned.AddRange(Podium.Where(badge => trainer.TitleIds.Contains(badge.Id)));
         earned = earned.DistinctBy(entry => entry.Id).ToList();
         var selected = preferences.BadgeIds is null ? earned.Take(MaximumBadges)
             : preferences.BadgeIds.Select(id => TrainerLeagueRecords.BadgeId(id, regions ?? [])).Distinct(StringComparer.Ordinal).Select(id => earned.FirstOrDefault(entry => entry.Id == id))
                 .OfType<TrainerCardBadge>().Take(MaximumBadges);
         return new(partner, title, Math.Clamp(preferences.Color, 0, ColorNames.Count - 1), selected.ToList(), earned,
             ResolveCosmetic(preferences.BackgroundId, BackgroundCategory, trainer.TitleIds),
-            ResolveCosmetic(preferences.FoilId, FoilCategory, trainer.TitleIds));
+            ResolveCosmetic(preferences.FoilId, FoilCategory, trainer.TitleIds)) { Titles = titles };
     }
 
     public static string PartnerLabel(PokemonDto pokemon)
@@ -180,7 +218,7 @@ public static class TrainerCard
     {
         static string Line(string text) => string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return string.Join(Environment.NewLine,
-            $"Magitek Monsters | {Line(trainer.User.DisplayName)}",
+            $"Magitek Monsters | {Line(trainer.User.VanityCode ?? trainer.User.TrainerId)}",
             $"{card.Title.Name} | Trainer ID: {Line(trainer.User.TrainerId)}",
             $"Partner: {(card.Partner is null ? "None" : Line(PartnerLabel(card.Partner)))}",
             $"Registered: {trainer.CollectionPoints.RegisteredSpecies:N0} species | Shiny species: {trainer.Pokedex.ShinyCaught:N0}",

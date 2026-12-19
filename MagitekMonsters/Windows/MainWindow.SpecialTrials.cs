@@ -10,63 +10,66 @@ namespace MagitekMonsters.Windows;
 public sealed partial class MainWindow
 {
     private List<SpecialTrialDto> specialTrials = [];
+    private string? selectedTrialId;
 
     private void DrawSpecialTrials()
     {
         if (trainer is null) return;
         var scale = CompanionScale;
-        ImGui.TextColored(CompanionAccent, "Permanent challenges. Special rewards.");
-        ImGui.TextColored(CompanionMuted, "No RT fee or event deadline");
-        ImGui.TextWrapped("Unlock special Pokémon through collecting and battling. Both challenges count toward Mew's current boss-completion requirements.");
+        ImGui.TextWrapped("Permanent trials · No RT fee or deadline. Both count towards unlocking Mew.");
         if (trainer.ActiveEncounter is { Status: "active", HabitatId: "trial-bloodmoon" } encounter)
         {
             ImGui.TextColored(PokemonGreen, "BLOODMOON CAPTURE OPPORTUNITY READY");
             ImGui.TextWrapped("Catch, flee, defeat or expiry consumes this opportunity. Another capture needs another raid victory.");
             ImGui.BeginDisabled(busy);
-            if (DrawAccentButton("Open capture battle", new Vector2(220, 34), PokemonGreen))
+            if (DrawAccentButton("Open capture battle", new Vector2(Math.Min(220 * scale, ImGui.GetContentRegionAvail().X), 34 * scale), PokemonGreen))
                 Run(async () => { await InSession(ResumeWildBattle(encounter.Id)); mainSection = 0; }, "Opening Bloodmoon capture...");
             ImGui.EndDisabled();
         }
         if (specialTrials.Count == 0) { ImGui.TextDisabled("Special trial catalog is unavailable."); return; }
-        foreach (var trial in specialTrials)
+        var trial = specialTrials.FirstOrDefault(entry => entry.Id == selectedTrialId) ?? specialTrials[0];
+        var start = false;
+        DrawPveBoard(specialTrials.Count, (index, height) =>
         {
-            ImGui.PushID(trial.Id);
-            ImGui.Spacing();
-            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(12, 12) * scale);
-            if (ImGui.BeginTable("SpecialTrial", 2, ImGuiTableFlags.SizingStretchProp))
+            var entry = specialTrials[index];
+            var cleared = trainer.SpecialTrials.DefeatedTrialIds.Contains(entry.Id);
+            if (DrawPveListItem(entry.Id, entry.Name, entry.Species, cleared ? "Cleared" : $"Lv. {entry.RecommendedLevel}",
+                cleared ? PokemonGreen : CompanionAccent, trial == entry, height))
             {
-                ImGui.TableSetupColumn("Sprite", ImGuiTableColumnFlags.WidthFixed, 76 * scale);
-                ImGui.TableSetupColumn("Challenge", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableNextRow(); ImGui.TableNextColumn();
-                ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(CompanionSurface));
-                DrawPokemonIcon(trial.Species, false, new Vector2(68, 68) * scale);
-                ImGui.TableNextColumn();
-                var cleared = trainer.SpecialTrials.DefeatedTrialIds.Contains(trial.Id);
-                ImGui.TextColored(cleared ? PokemonGreen : PokemonBlue, trial.Name);
-                ImGui.SameLine(); ImGui.TextDisabled(cleared ? "CLEARED" : "UNCLEARED");
-                ImGui.TextWrapped(trial.Description);
-                ImGui.TextColored(PokemonOrange, $"Lv. {trial.RecommendedLevel} / {(trial.BagLimit is int limit ? $"{limit} medicine actions" : "Unlimited owned medicine")} / No ¥ or EXP reward");
-                var missing = trial.RequiredForms.Where(name => !trainer.Pokedex.CaughtForms.Contains(name)).ToList();
-                if (trial.RequiredForms.Count > 0)
-                    ImGui.TextColored(missing.Count == 0 ? PokemonGreen : PokemonYellow, missing.Count == 0 ? "Bear family registered. Repeat hunts unlocked." : "Still needed: " + string.Join(", ", missing));
-                var leadReady = trial.LeadSpecies.Length == 0 || trainer.Party.OrderBy(pokemon => pokemon.PartySlot).FirstOrDefault()?.DisplaySpecies == trial.LeadSpecies;
-                if (!leadReady) ImGui.TextColored(PokemonYellow, "Put regular Greninja first in your party to lead this trial.");
-                if (trial.Id == "trial-battle-bond" && trainer.SpecialTrials.BattleBondUnlocked)
-                    ImGui.TextColored(PokemonGreen, "BATTLE BOND UNLOCKED: open an owned Greninja's Forms menu.");
-                DrawPveTypedTeam("SpecialTrialTeam", trial.TeamSpecies.ToArray());
-                ImGui.TextWrapped(trial.TacticalHint);
-                DrawPveDefeatNotice(trainer.Party);
-                ImGui.BeginDisabled(busy || CollectionLocked || missing.Count > 0 || !leadReady || trainer.Party.Count == 0);
-                if (DrawAccentButton(trial.Id == "trial-bloodmoon" ? "Challenge Bloodmoon raid" : "Challenge Bond Master", new Vector2(Math.Min(250 * scale, ImGui.GetContentRegionAvail().X), 34 * scale), PokemonRed))
-                {
-                    var id = trial.Id; var ids = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).Select(pokemon => pokemon.Id).ToArray();
-                    Run(async () => { await InSession(StartBattle(id, "standard", null, ids)); trainer = await InSession(plugin.Api.GetMe()); }, "Starting special trial...");
-                }
-                ImGui.EndDisabled();
-                ImGui.EndTable();
+                selectedTrialId = entry.Id;
+                trial = entry;
             }
-            ImGui.PopStyleVar();
-            ImGui.PopID();
+        }, () =>
+        {
+            DrawPveOpponentHeader("Special trial", trial.Name, trial.Id == "trial-bloodmoon" ? "Raid" : "Single battle", trial.RecommendedLevel);
+            DrawPveTypedTeam("SpecialTrialTeam", trial.TeamSpecies, trial.Species, compact: true);
+            var missing = trial.RequiredForms.Where(name => !trainer.Pokedex.CaughtForms.Contains(name)).ToList();
+            if (missing.Count > 0) PveWarning("Still needed: " + string.Join(", ", missing));
+            else if (trial.RequiredForms.Count > 0) ImGui.TextWrapped("Bear family registered. Repeat hunts unlocked.");
+            var leadReady = trial.LeadSpecies.Length == 0 || trainer.Party.OrderBy(p => p.PartySlot).FirstOrDefault()?.DisplaySpecies == trial.LeadSpecies;
+            if (!leadReady) PveWarning($"Put regular {trial.LeadSpecies} first in your party to lead this trial.");
+            if (trial.Id == "trial-battle-bond" && trainer.SpecialTrials.BattleBondUnlocked)
+                ImGui.TextWrapped("Battle Bond unlocked. Open an owned Greninja's Forms menu.");
+            var action = trial.Id == "trial-bloodmoon" ? "Challenge Bloodmoon raid" : "Challenge Bond Master";
+            start = PveAction("Your current party enters this trial.", action,
+                busy || CollectionLocked || missing.Count > 0 || !leadReady || trainer.Party.Count == 0, compact: true);
+            DrawCompanionPanel("TrialDetails", new Vector2(11, 8) * scale, () =>
+            {
+                ImGui.TextWrapped(trial.Description);
+                ImGui.TextWrapped(trial.TacticalHint);
+                ImGui.TextWrapped($"{(trial.BagLimit is int limit ? $"{limit} medicine actions" : "Unlimited owned medicine")} / No ¥ or EXP reward");
+            });
+        });
+        DrawPveParty(compact: true);
+        DrawPveDefeatNotice(trainer.Party);
+        if (start)
+        {
+            var ids = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).Select(pokemon => pokemon.Id).ToArray();
+            Run(async () =>
+            {
+                await InSession(StartBattle(trial.Id, "standard", null, ids));
+                refreshState.Trainer();
+            }, "Starting special trial...");
         }
     }
 }

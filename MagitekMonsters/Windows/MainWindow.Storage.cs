@@ -30,8 +30,8 @@ public sealed partial class MainWindow
     }
 
     private PokemonStorageBrowser StorageView => storageBrowser ??= new(
-        DrawPokemonIconAt, DrawStoragePokemonDetails, GetPokemonAlerts, () => CollectionEditRestriction, compact: false)
-        { Marked = storageSelection, OnSelect = SelectStoragePokemon, OnPlace = PlaceStoragePokemon };
+        DrawStoragePortraitAt, DrawStoragePokemonDetails, GetPokemonAlerts, () => CollectionEditRestriction, compact: false)
+        { Marked = storageSelection, OnSelect = SelectStoragePokemon, OnPlace = PlaceStoragePokemon, ItemLabel = TradingItemName };
 
     private StorageInventory? ObserveStorageOwner()
     {
@@ -41,7 +41,7 @@ public sealed partial class MainWindow
             storageOwner = owner.User.Id;
             storageBrowser = null;
             storageInventory = null;
-            storageSelection.Clear(); storageComparePin = string.Empty;
+            EditStorageSelection().Clear(); storageComparePin = string.Empty;
             pendingStorageBatch = storageReleaseAttempt = null;
             storageSelecting = requestStorageRelease = requestStorageComparison = false;
             storageComparisonLeft = storageComparisonRight = string.Empty;
@@ -54,13 +54,13 @@ public sealed partial class MainWindow
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 storageInventory = new(owner);
-                if (storageSelection.Count > 0) StorageBrowser.Synchronize(storageSelection, owner.Storage);
+                if (storageSelection.Count > 0) StorageBrowser.Synchronize(EditStorageSelection(), owner.Storage);
                 var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 if (elapsed >= 4) Plugin.Log?.Debug("PC index: {PokemonCount} Pokemon in {ElapsedMs:F1} ms", owner.Storage.Count, elapsed);
             }
             else if (owner.RosterCache?.StorageDelta?.RemovedPokemonIds is { } removed)
             {
-                storageSelection.ExceptWith(removed);
+                EditStorageSelection().ExceptWith(removed);
                 if (StorageView.Selected is null) StorageView.SelectedId = null;
             }
             if (storageComparePin.Length > 0 && storageInventory.Find(storageComparePin) is null) storageComparePin = string.Empty;
@@ -100,11 +100,11 @@ public sealed partial class MainWindow
         if (!storageSelecting) return;
         ImGui.BeginDisabled(busy);
         var maximum = plugin.Api.StorageBatchLimit;
-        if (StorageView.Box > 0 && DrawAccentSmallButton("Select box", CompanionAccent)) StorageBrowser.Select(storageSelection, filtered, maximum);
+        if (StorageView.Box > 0 && DrawAccentSmallButton("Select box", CompanionAccent)) StorageBrowser.Select(EditStorageSelection(), filtered, maximum);
         var selectLabel = filtered.Count > maximum ? $"Select matches (max {maximum:N0})" : "Select all matches";
-        if (StorageView.Box == 0 && DrawAccentSmallButton(selectLabel, CompanionAccent)) StorageBrowser.Select(storageSelection, filtered, maximum);
+        if (StorageView.Box == 0 && DrawAccentSmallButton(selectLabel, CompanionAccent)) StorageBrowser.Select(EditStorageSelection(), filtered, maximum);
         StorageSameLine(right, ImGui.CalcTextSize("Clear selection").X + 2 * ImGui.GetStyle().FramePadding.X);
-        if (DrawAccentSmallButton("Clear selection", CompanionMuted)) storageSelection.Clear();
+        if (DrawAccentSmallButton("Clear selection", CompanionMuted)) EditStorageSelection().Clear();
         ImGui.EndDisabled();
         var (selected, hidden) = GetStorageSelection(filtered);
         var selectionLabel = $"{selected.Count:N0}/{maximum:N0} selected{(hidden > 0 ? $" / {hidden:N0} in other boxes or filters" : "")}";
@@ -150,7 +150,7 @@ public sealed partial class MainWindow
             ImGui.TextWrapped($"{protectedCount} protected: favourites or fused Pokémon. Release is unavailable.");
             ImGui.PopStyleColor();
             ImGui.BeginDisabled(busy);
-            if (DrawAccentSmallButton("Deselect protected", CompanionMuted)) storageSelection.ExceptWith(selected.Where(StorageBrowser.ReleaseProtected).Select(pokemon => pokemon.Id));
+            if (DrawAccentSmallButton("Deselect protected", CompanionMuted)) EditStorageSelection().ExceptWith(selected.Where(StorageBrowser.ReleaseProtected).Select(pokemon => pokemon.Id));
             ImGui.EndDisabled();
         }
         ImGui.EndPopup();
@@ -228,7 +228,7 @@ public sealed partial class MainWindow
         catch (ApiException exception) when (exception.Code == "mutation_committed")
         {
             pendingStorageBatch = null;
-            if (!await InSession(RecoverAction(true))) return;
+            if (!await InSession(RecoverAction(true, exception))) return;
         }
         catch (ApiException exception) when (exception.Code == "storage_layout_unavailable")
         {
@@ -257,26 +257,45 @@ public sealed partial class MainWindow
             SetStatus(attempt.Box == 0 ? "Sorted all PC boxes." : $"Sorted {BoxLabel(attempt.Box)}.");
             return;
         }
-        if (attempt.Action is "party" or "release") storageSelection.ExceptWith(attempt.Ids);
+        if (attempt.Action is "party" or "release") EditStorageSelection().ExceptWith(attempt.Ids);
         var message = attempt.Action switch { "party" => "added to your party", "box" => $"moved to {BoxLabel(attempt.Box)}", "release" => "released", _ => attempt.Favorite ? "marked as favourites" : "unmarked as favourites" };
         SetStatus($"{attempt.Ids.Length} Pokémon {message}.");
+    }
+
+    private sealed record ReleasePreview(StorageBatchAttempt Attempt, List<PokemonDto> Source, List<PokemonDto> Rows, bool Valid, int Shiny);
+    private ReleasePreview? releasePreview;
+    private int releasePage;
+
+    private ReleasePreview CheckRelease(StorageBatchAttempt attempt)
+    {
+        var storage = trainer!.Storage;
+        var ids = attempt.Ids.ToHashSet();
+        var selected = storage.Where(pokemon => ids.Contains(pokemon.Id)).ToList();
+        var valid = selected.Count == attempt.Ids.Length && selected.All(pokemon => !StorageBrowser.ReleaseProtected(pokemon));
+        return new(attempt, storage, selected, valid, selected.Count(p => p.Shiny));
     }
 
     private void DrawStorageReleasePopup()
     {
         if (requestStorageRelease) { ImGui.OpenPopup("Release selected Pokémon?"); requestStorageRelease = false; }
         var scale = CompanionScale;
-        if (!BeginConfirmationModal("Release selected Pokémon?")) return;
+        if (!BeginConfirmationModal("Release selected Pokémon?")) { releasePreview = null; return; }
         var attempt = storageReleaseAttempt;
         if (attempt is null || trainer?.User.Id != attempt.Owner) { ImGui.CloseCurrentPopup(); EndConfirmationModal(); return; }
-        var ids = attempt.Ids.ToHashSet();
-        var selected = trainer.Storage.Where(pokemon => ids.Contains(pokemon.Id)).ToList();
-        var valid = selected.Count == attempt.Ids.Length && selected.All(pokemon => !StorageBrowser.ReleaseProtected(pokemon));
+        if (releasePreview is null || !ReferenceEquals(releasePreview.Attempt, attempt) || !ReferenceEquals(releasePreview.Source, trainer.Storage))
+        {
+            if (!ReferenceEquals(releasePreview?.Attempt, attempt)) releasePage = 0;
+            releasePreview = CheckRelease(attempt);
+        }
+        var valid = releasePreview.Valid;
+        var selected = releasePreview.Rows;
         ImGui.TextColored(PokemonRed, $"Permanently release {attempt.Ids.Length} Pokémon?");
         ImGui.TextWrapped("This cannot be undone. Held items return to your bag. Pokédex registrations stay recorded.");
-        if (selected.Any(pokemon => pokemon.Shiny)) ImGui.TextColored(PokemonYellow, $"Includes {selected.Count(pokemon => pokemon.Shiny)} shiny Pokémon.");
+        if (releasePreview.Shiny > 0) ImGui.TextColored(PokemonYellow, $"Includes {releasePreview.Shiny} shiny Pokémon.");
+        const int pageSize = 8;
+        if (selected.Count > pageSize) DrawPager("Release", ref releasePage, selected.Count, pageSize);
         ImGui.BeginChild("StorageReleaseList", new Vector2(0, Math.Min(190 * scale, ImGui.GetWindowViewport().WorkSize.Y * 0.3f)), true);
-        foreach (var pokemon in selected)
+        foreach (var pokemon in selected.Skip(releasePage * pageSize).Take(pageSize))
         {
             ImGui.PushStyleColor(ImGuiCol.Text, pokemon.Shiny ? PokemonYellow : CompanionMuted);
             ImGui.TextWrapped($"{(pokemon.Shiny ? "★ " : "")}{pokemon.Nickname} / {pokemon.DisplaySpecies} / Lv. {pokemon.Level} / Box {pokemon.BoxNumber}");
@@ -290,7 +309,15 @@ public sealed partial class MainWindow
         if (!valid) ImGui.TextWrapped("The selection changed or contains protected Pokémon. Close this window and review it.");
         if (DrawConfirmationActions($"Release {attempt.Ids.Length} Pokémon", PokemonRed,
             CollectionLocked || !valid || !confirmStorageRelease || pendingStorageBatch is not null, "Keep Pokémon"))
-        { ImGui.CloseCurrentPopup(); Run(() => ExecuteStorageBatch(attempt), "Releasing selected Pokémon..."); }
+        {
+            releasePreview = CheckRelease(attempt);
+            if (releasePreview.Valid)
+            {
+                ImGui.CloseCurrentPopup();
+                Run(() => ExecuteStorageBatch(attempt), "Releasing selected Pokémon...");
+            }
+            else confirmStorageRelease = false;
+        }
         EndConfirmationModal();
     }
 }

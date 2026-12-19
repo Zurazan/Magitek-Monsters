@@ -33,16 +33,64 @@ public static class StorageBrowser
         return slots;
     }
 
+    private static bool SearchCharacter(char c) => char.IsAsciiLetterOrDigit(c)
+        || (c is not ('-' or '_' or '.' or '\'' or '’' or ':') && !char.IsWhiteSpace(c));
+
+    internal static string SearchKey(string value)
+    {
+        var key = new string(value.Where(SearchCharacter).ToArray());
+        return key.Length == 0 ? value.Trim() : key;
+    }
+
+    internal static bool Matches(PokemonDto pokemon, string query, bool online)
+    {
+        if (query.Length == 0 || Contains(pokemon.Nickname, query) || Contains(pokemon.DisplaySpecies, query)
+            || Contains(pokemon.Ability, query) || Contains(pokemon.HeldItem, query)) return true;
+        if (online)
+        {
+            foreach (var type in pokemon.Types)
+                if (Contains(type, query)) return true;
+        }
+        else if (Contains(pokemon.Nature, query) || Contains(pokemon.MintNature, query)) return true;
+        foreach (var move in pokemon.Moves)
+            if (Contains(move, query)) return true;
+        return false;
+
+        static bool Contains(string value, string key)
+        {
+            if (value.Length < key.Length) return false;
+            if (value.Contains(key, StringComparison.OrdinalIgnoreCase)) return true;
+            if (value.Length == key.Length) return false;
+            var index = 0;
+            while (index < value.Length && SearchCharacter(value[index])) index++;
+            if (index == value.Length) return false;
+            Span<char> compact = value.Length <= 128 ? stackalloc char[value.Length] : new char[value.Length];
+            value.AsSpan(0, index).CopyTo(compact);
+            var length = index;
+            for (; index < value.Length; index++)
+                if (SearchCharacter(value[index])) compact[length++] = value[index];
+            return compact[..length].Contains(key, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public static List<PokemonDto> Filter(IEnumerable<PokemonDto> storage, IReadOnlyDictionary<string, int> duplicates, StorageFilter filter)
     {
-        var search = filter.Search.Trim();
+        var search = SearchKey(filter.Search);
         var query = storage.Where(pokemon => pokemon.PartySlot is null && (!filter.Favorites || pokemon.Favorite) && (!filter.Shiny || pokemon.Shiny)
             && (filter.Box == 0 || pokemon.BoxNumber == filter.Box) && (filter.Type is null || pokemon.Types.Contains(filter.Type))
             && (filter.Generation == 0 || pokemon.Generation == filter.Generation) && (!filter.Duplicates || duplicates.GetValueOrDefault(Variant(pokemon)) > 1)
-            && (search.Length == 0 || new[] { pokemon.DisplaySpecies, pokemon.Nickname, pokemon.Ability, pokemon.HeldItem, pokemon.Nature, pokemon.MintNature }
-                .Concat(pokemon.Moves).Any(value => value.Contains(search, StringComparison.OrdinalIgnoreCase))));
-        return query.OrderBy(pokemon => pokemon.BoxNumber).ThenBy(pokemon => pokemon.BoxSlot)
-            .ThenBy(pokemon => pokemon.Id, StringComparer.Ordinal).ToList();
+            && Matches(pokemon, search, online: false));
+        var matches = query.ToList();
+        for (var index = 1; index < matches.Count; index++)
+        {
+            var before = matches[index - 1];
+            var after = matches[index];
+            if (before.BoxNumber > after.BoxNumber || before.BoxNumber == after.BoxNumber
+                && (before.BoxSlot > after.BoxSlot || before.BoxSlot == after.BoxSlot && string.CompareOrdinal(before.Id, after.Id) > 0))
+                return matches.OrderBy(pokemon => pokemon.BoxNumber).ThenBy(pokemon => pokemon.BoxSlot)
+                    .ThenBy(pokemon => pokemon.Id, StringComparer.Ordinal).ToList();
+        }
+        return matches;
     }
 
     internal static IEnumerable<PokemonDto> Sort(IEnumerable<PokemonDto> pokemon, StorageSort order)

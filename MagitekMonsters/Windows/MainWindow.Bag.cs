@@ -219,15 +219,16 @@ public sealed partial class MainWindow
                 "iv" => PokemonTrainingTool.BottleCap,
                 "ivs" => PokemonTrainingTool.GoldBottleCap,
                 "ev" or "ev-reset" => PokemonTrainingTool.Evs,
-                "mint" or "ability-capsule" or "ability-patch" => PokemonTrainingTool.NatureAndAbility,
+                "mint" => PokemonTrainingTool.Nature,
+                "ability-capsule" or "ability-patch" => PokemonTrainingTool.Ability,
                 "tera" => PokemonTrainingTool.Tera,
                 "gigantamax" => PokemonTrainingTool.Gigantamax,
                 _ => PokemonTrainingTool.RareCandy
             };
-            OpenPokemonSummary(pokemon.Id, panel, tool, action == BagAction.HeldItem ? item.Id : null);
+            OpenPokemonSummary(pokemon.Id, panel, tool, item.Id);
         }
         if (item.CanBeHeld && action != BagAction.HeldItem && DrawAccentButton("Manage held item", new Vector2(-1, 30 * CompanionScale), CompanionAccent) && pokemon is not null)
-            OpenPokemonSummary(pokemon.Id, PokemonSummaryPanel.HeldItem, heldItem: item.Id);
+            OpenPokemonSummary(pokemon.Id, PokemonSummaryPanel.HeldItem, itemId: item.Id);
         ImGui.EndDisabled();
         if (CollectionLocked) ImGui.TextWrapped("Finish your battle, run or matchmaking before changing Pokémon.");
         if (DrawAccentButton("Open PC Storage", new Vector2(-1, 30 * CompanionScale), CompanionAccent)) mainSection = 2;
@@ -240,8 +241,7 @@ public sealed partial class MainWindow
         mainSection = current.Kind == "wild" ? 0 : current.FrontierId is not null ? 8
             : current.OpponentId == "legendary-zarude" ? 10 : current.OpponentId.StartsWith("legendary-", StringComparison.Ordinal) ? 9 : 3;
         battleMenu = catchItem ? BattleMenu.Catch : BattleMenu.Bag;
-        battleMenuBattleId = current.Id;
-        battleMenuStamp = $"{current.Id}:{current.Turn}:{current.PlayerActive?.Ident}";
+        battleMenuStamp = (current.Id, current.Turn, current.PlayerActive?.Ident);
         if (catchItem) battleBallId = item.Id; else battleMedicineId = item.Id;
     }
 }

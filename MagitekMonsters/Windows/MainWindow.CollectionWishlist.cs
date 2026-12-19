@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
 namespace MagitekMonsters.Windows;
@@ -16,11 +17,15 @@ public sealed partial class MainWindow
     private CollectionWishlistPreferences? collectionWishlist;
     private bool requestCollectionWishlist;
     private bool adventureWishlistOnly;
+    private (PokedexDto Dex, CollectionPointProgressDto Progress, IReadOnlyList<string>? Pool) wishlistSource;
+    private IReadOnlyList<CollectionWishView>? wishlistEntries;
 
     private void ResetCollectionWishlist()
     {
         wishlistOwner = wishlistPopupOwner = wishlistSearch = wishlistMessage = string.Empty;
         collectionWishlist = null;
+        wishlistSource = default;
+        wishlistEntries = null;
         requestCollectionWishlist = adventureWishlistOnly = false;
     }
 
@@ -45,7 +50,7 @@ public sealed partial class MainWindow
             ?? SpeciesDisplayCatalog.Get(id)?.BaseSpecies ?? "" : "";
         if (!CollectionWishlist.Toggle(preferences, kind, id, species)) { wishlistMessage = $"Your wishlist has {CollectionWishlist.MaximumPins} pins. Remove one to make room."; return; }
         if (kind == "objective" && objectiveState == PinnedGoalView) cachedObjectives = null;
-        plugin.Configuration.Save();
+        SaveWishlist();
         wishlistMessage = removing ? "Removed from your wishlist." : "Added to your wishlist.";
         SetStatus(wishlistMessage);
     }
@@ -84,9 +89,27 @@ public sealed partial class MainWindow
         }
         if (!CollectionWishlist.Add(preferences, entry.Kind, entry.Id))
         { wishlistMessage = $"Your wishlist has {CollectionWishlist.MaximumPins} pins. Remove one to make room."; return; }
-        plugin.Configuration.Save();
+        SaveWishlist();
         wishlistSearch = string.Empty;
         wishlistMessage = $"{entry.Id} is on your wishlist.";
+    }
+
+    private void SaveWishlist()
+    {
+        fieldGuide = null;
+        wishlistEntries = null;
+        UpdateReportHighlight();
+        plugin.Configuration.Save();
+    }
+
+    private IReadOnlyList<CollectionWishView> GetWishlistEntries(IReadOnlyList<string>? areaSpecies)
+    {
+        var preferences = LocalWishlist();
+        var current = trainer!;
+        var source = (current.Pokedex, current.CollectionPoints, areaSpecies);
+        if (wishlistEntries is not null && wishlistSource == source) return wishlistEntries;
+        wishlistSource = source;
+        return wishlistEntries = CollectionWishlist.Resolve(preferences, current, areaSpecies);
     }
 
     private void DrawCollectionWishlist(IReadOnlyList<string>? areaSpecies = null)
@@ -114,7 +137,7 @@ public sealed partial class MainWindow
         ImGui.Spacing();
         var footer = ImGui.GetFrameHeight() + ImGui.GetTextLineHeight() * 2 + 20 * scale;
         if (ImGui.BeginChild("CollectionWishlistList", new Vector2(0, Math.Max(1, ImGui.GetContentRegionAvail().Y - footer)), false))
-            DrawCollectionWishlistEntries(CollectionWishlist.Resolve(preferences, trainer, areaSpecies));
+            DrawCollectionWishlistEntries(GetWishlistEntries(areaSpecies));
         ImGui.EndChild();
         ImGui.TextWrapped("Completed pins stay until you remove them. Pins never change encounter odds or rewards.");
         if (ImGui.Button("Close")) ImGui.CloseCurrentPopup();

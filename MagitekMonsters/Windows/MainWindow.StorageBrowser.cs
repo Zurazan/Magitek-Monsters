@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         StorageSameLine(right, ImGui.CalcTextSize(selectLabel).X + ImGui.GetStyle().FramePadding.X * 2);
         ImGui.BeginDisabled(busy || StorageView.ChoosingSwap);
         if (DrawStorageToolbarButton(selectLabel, storageSelecting ? CompanionAccent : CompanionMuted))
-        { storageSelecting = !storageSelecting; if (!storageSelecting) storageSelection.Clear(); }
+        { storageSelecting = !storageSelecting; if (!storageSelecting) EditStorageSelection().Clear(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click sprites to inspect. Shift-click to start selecting several Pokémon. Selections stay when switching boxes.");
         ImGui.EndDisabled();
         if (StorageView.Box > 0)
@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         if (busy || (!storageSelecting && !ImGui.GetIO().KeyShift) || pokemon.FusionHostId.Length > 0 || pokemon.TradeLockId is not null)
             return;
         storageSelecting = true;
-        if (!storageSelection.Remove(pokemon.Id)) StorageBrowser.Select(storageSelection, [pokemon], plugin.Api.StorageBatchLimit);
+        if (!EditStorageSelection().Remove(pokemon.Id)) StorageBrowser.Select(EditStorageSelection(), [pokemon], plugin.Api.StorageBatchLimit);
     }
 
     private void DrawStorageInspectorHeader(PokemonDto pokemon)
@@ -214,11 +214,11 @@ public sealed partial class MainWindow
         var scale = CompanionScale;
         var portrait = Math.Min(100 * scale, ImGui.GetContentRegionAvail().X);
         ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (ImGui.GetContentRegionAvail().X - portrait) / 2));
-        DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(portrait));
+        DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(portrait), pokemon.Gender);
         DrawGenderedPokemonText(pokemon.Nickname, pokemon.Gender, CompanionAccent, centered: true);
         DrawClippedText($"{(pokemon.Nickname == pokemon.DisplaySpecies ? "" : pokemon.DisplaySpecies + " / ")}Lv. {pokemon.Level}", ImGui.GetContentRegionAvail().X, CompanionMuted);
         ImGui.Spacing();
-        DrawStarterTypeBadges(pokemon.Types.ToArray(), 60 * scale, scale);
+        DrawTypeBadges(pokemon.Types);
         ImGui.TextWrapped($"Ability: {pokemon.Ability}");
         if (ImGui.IsItemHovered()) DrawAbilityTooltip(pokemon);
         ImGui.TextWrapped($"Nature: {(pokemon.MintNature.Length > 0 ? pokemon.MintNature + " (mint)" : pokemon.Nature)}");

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Contracts;
 using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
@@ -14,6 +15,29 @@ public sealed partial class MainWindow
     private HashSet<string> adventureCaughtForms = [];
     private HashSet<string> adventureCaughtSpecies = [];
     private bool adventureNotCaughtOnly;
+    private EncounterConditions? adventureConditions;
+    private sealed record GuideEntry(string Species, bool Caught, string Wish, int Weight);
+    private sealed record GuideCache(HabitatDto Habitat, PokedexDto Dex, CollectionWishlistPreferences Wishlist,
+        string? Period, string? Weather, GuideEntry[] Entries, int Caught, int Weight)
+    {
+        public (bool Missing, bool Wishlist, int Selection)? Filter;
+        public AdventurePoolView Visible;
+    }
+    private GuideCache? fieldGuide;
+
+    private GuideCache GetGuide(HabitatDto current)
+    {
+        var preferences = LocalWishlist();
+        var period = adventureConditions?.Period;
+        var weather = adventureConditions?.Weather;
+        if (fieldGuide is { } guide && ReferenceEquals(guide.Habitat, current) && ReferenceEquals(guide.Dex, trainer!.Pokedex)
+            && ReferenceEquals(guide.Wishlist, preferences) && guide.Period == period && guide.Weather == weather) return guide;
+        var entries = current.Species.Select(s => new GuideEntry(s, IsSpeciesRegistered(s), AdventureWishlistLabel(s), EncounterWeight(s))).ToArray();
+        return fieldGuide = new(current, trainer!.Pokedex, preferences, period, weather, entries, entries.Count(e => e.Caught), entries.Sum(e => e.Weight));
+    }
+    private (string Habitat, string Theme, bool Night, string Resource) bannerScene;
+    private bool showHabitatJournal;
+    private bool incompleteHabitatsOnly;
 
     private bool IsSpeciesRegistered(string species)
     {
@@ -41,99 +65,319 @@ public sealed partial class MainWindow
 
     private void DrawAdventureFieldGuide(uint territoryId, TerritoryContextInfo context)
     {
-        var scale = CompanionScale;
-        var surveyed = habitat is not null && loadedTerritory == territoryId;
-        DrawAdventureHeading(surveyed ? habitat!.Name : context.LocalizedName, surveyed ? habitat!.Theme : null);
-        DrawAdventureRaidEntry();
-        DrawWishlistShortcut();
-        DrawCollectionWishlist(surveyed ? habitat!.Species : null);
-        if (!surveyed)
+        var journal = trainer!.Pokedex.Journal;
+        if (showHabitatJournal && journal.Total > 0)
         {
-            ImGui.TextColored(CompanionMuted, "This area has not been surveyed yet.");
-            ImGui.TextWrapped("Survey the current territory to discover its wild Pokémon.");
-            ImGui.Spacing();
-            ImGui.BeginDisabled(busy);
-            if (DrawAccentButton("Survey current area", new Vector2(190, 34) * scale, CompanionAccent))
+            DrawHabitatJournal(journal, territoryId);
+            return;
+        }
+        if (habitat is not { } current || loadedTerritory != territoryId)
+        {
+            DrawSectionHeader("ADVENTURE", context.LocalizedName);
+            ImGui.TextWrapped("Survey this territory to discover its wild Pokémon.");
+            ImGui.BeginDisabled(busy || territoryId == 0 || evolutionHabitatBusy);
+            if (DrawAccentButton(evolutionHabitatBusy ? "Surveying..." : "Survey current area", new Vector2(200, 34) * CompanionScale, CompanionAccent))
                 Run(() => LoadHabitat(territoryId, context), $"Surveying {context.LocalizedName}...");
             ImGui.EndDisabled();
+            DrawFieldReportCards(territoryId, allowJoin: false);
             return;
         }
 
-        var current = habitat!;
-        var description = SpeciesDisplayCatalog.HabitatDescription(current.ThemeId);
-        ImGui.PushStyleColor(ImGuiCol.Text, CompanionMuted);
-        ImGui.TextWrapped(description.Length > 0
-            ? $"{char.ToUpperInvariant(description[0])}{description[1..]} shape the Pokémon found here."
-            : $"Discover the {current.Theme.ToLowerInvariant()} Pokémon found in this territory.");
-        if (current.MinLevel > 0)
-            ImGui.TextWrapped($"Wild levels {current.MinLevel}-{current.MaxLevel} / Fixed to this territory, not your party");
-        ImGui.PopStyleColor();
-        if (trainer is not null) DrawPveDefeatNotice(trainer.Party, true);
-        if (!current.Catalogued)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Text, PokemonOrange);
-            ImGui.TextWrapped("Provisional habitat / This territory is not in the current area catalog.");
-            ImGui.PopStyleColor();
-        }
-        ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
+        RefreshRegisteredSpecies(trainer.Pokedex);
+        UpdateAdventureConditions(current, territoryId);
+        var guide = GetGuide(current);
+        var caught = guide.Caught;
+        var complete = caught > 0 && caught == current.Species.Count;
+        if (!complete) { tracking = false; targetIndex = 0; }
+        if (targetIndex > current.Species.Count) targetIndex = 0;
+        var local = LocalFieldReport(territoryId);
+        if (joinedOutbreak != local) joinedOutbreak = null;
+        DrawHabitatBanner(current, caught);
+        DrawFieldReportCards(territoryId, allowJoin: true);
+        DrawAdventureControls(territoryId, context, current.Species.Count - caught);
+        var layout = DrawAdventureGrid(current, local, guide);
+        DrawAdventureFooter(layout);
+        DrawCollectionWishlist(current.Species);
+        CheckWalking(territoryId, context);
+    }
 
-        bool Caught(string species) => IsSpeciesRegistered(species);
-        targetIndex = Math.Clamp(targetIndex, 0, current.Species.Count);
-        var anyWidth = ImGui.CalcTextSize("Any species").X + 20 * scale;
-        if (ImGui.BeginTable("AdventurePoolHeading", 2, ImGuiTableFlags.SizingStretchProp))
+    private void UpdateAdventureConditions(HabitatDto current, uint territory)
+    {
+        if (!current.DynamicEncounters) { adventureConditions = null; return; }
+        var environment = evolutionEnvironment?.TerritoryId == territory ? evolutionEnvironment : null;
+        var minute = environment?.EorzeaMinute ?? EncounterConditions.EorzeaMinute(DateTimeOffset.UtcNow);
+        var weather = environment?.WeatherName;
+        if (adventureConditions is not { } last || last.Minute != minute || last.Weather != weather)
+            adventureConditions = new(minute, weather);
+    }
+
+    private void DrawHabitatBanner(HabitatDto current, int caught)
+    {
+        var scale = CompanionScale;
+        var draw = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var height = (ImGui.GetContentRegionAvail().Y >= 720 * scale ? 158 : 134) * scale;
+        var size = new Vector2(width, height);
+        var bottom = pos + size;
+        var offer = walkingOffer?.Pokemon;
+        var subject = offer?.Appearance ?? AdventureTarget;
+        var limit = width * (subject is null ? .90f : .65f) - 16 * scale;
+        var left = pos.X + 16 * scale;
+        var night = adventureConditions is { } clock ? clock.Period == "Night" : IsNight();
+        if (bannerScene.Habitat != current.Id || bannerScene.Theme != current.ThemeId || bannerScene.Night != night)
+            bannerScene = (current.Id, current.ThemeId, night, HabitatScene(current.Id, current.ThemeId, "", night).Resource);
+        if (Plugin.TextureProvider?.GetFromManifestResource(typeof(MainWindow).Assembly, bannerScene.Resource)?.GetWrapOrDefault() is { } texture)
         {
-            ImGui.TableSetupColumn("Pool", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("Target", ImGuiTableColumnFlags.WidthFixed, anyWidth);
+            var half = Math.Min(104, height * texture.Width / (2 * width));
+            var mid = Math.Clamp(68, half, 210 - half);
+            draw.AddImage(texture.Handle, pos, bottom, new Vector2(0, (mid - half) / texture.Height),
+                new Vector2(1, (mid + half) / texture.Height));
+        }
+        else draw.AddRectFilled(pos, bottom, ImGui.GetColorU32(CommandNavy));
+        var dark = ImGui.GetColorU32(new Vector4(.045f, .075f, .115f, .95f));
+        var shade = ImGui.GetColorU32(new Vector4(.045f, .075f, .115f, .72f));
+        var edge = pos.X + width * (width < 560 * scale ? .60f : .42f);
+        draw.AddRectFilledMultiColor(pos, new Vector2(edge, bottom.Y), dark, shade, shade, dark);
+        draw.AddRectFilledMultiColor(new Vector2(edge, pos.Y), bottom, shade, 0, 0, shade);
+        var cost = DrawWildDefeatCost(new Vector2(bottom.X, pos.Y));
+        if (subject is not null)
+        {
+            var side = Math.Min(width * .29f, height * .77f);
+            var center = pos.X + width * .75f;
+            var startY = center + side / 2 > cost.X - 6 * scale ? cost.Y + 4 * scale : pos.Y;
+            side = Math.Min(side, bottom.Y - startY - 5 * scale);
+            DrawPokemonImageAt(subject, false, new Vector2(center - side / 2, startY + (bottom.Y - startY - side) * .44f), new Vector2(side), offer?.Gender);
+            limit = Math.Min(limit, center - side / 2 - left - 6 * scale);
+        }
+        var top = pos.Y + (height - 110 * scale) / 2;
+        void Label(string text, float offset, Vector4 colour, float zoom = 1)
+        {
+            var start = new Vector2(left, top + offset * scale);
+            var available = offset == 0 ? Math.Min(limit, cost.X - left - 8 * scale) : limit;
+            var clipped = ImGui.CalcTextSize(text).X * zoom > available;
+            if (clipped && zoom > 1) zoom = 1;
+            draw.PushClipRect(start, new Vector2(left + available, bottom.Y), true);
+            draw.AddText(ImGui.GetFont(), ImGui.GetFontSize() * zoom, start, ImGui.GetColorU32(colour), text);
+            draw.PopClipRect();
+            if (clipped && ImGui.IsMouseHoveringRect(start, start + new Vector2(available, ImGui.GetTextLineHeight() * zoom)))
+                ImGui.SetTooltip(text);
+        }
+        if (walkingOffer is { } encounter && offer is not null)
+        {
+            Label($"WALKING ENCOUNTER / {current.Name}", 0, CompanionAccent);
+            Label($"A wild {SpeciesDisplayCatalog.Name(offer.DisplaySpecies)} appeared!", 23, Vector4.One, 1.28f);
+            var level = $"Lv. {offer.Level}";
+            Label(level, 53, Vector4.One);
+            var details = new Vector2(left + ImGui.CalcTextSize(level).X + 10 * scale, top + 53 * scale);
+            var types = (SpeciesDisplayCatalog.Get(offer.DisplaySpecies) ?? SpeciesDisplayCatalog.Get(offer.Species))?.Types ?? [];
+            ImGui.SetCursorScreenPos(details);
+            details.X += DrawTypeBadges(types, left + limit - details.X - 25 * scale) + 8 * scale;
+            var (caughtEntry, newForm) = WildRegistration(offer.DisplaySpecies, current);
+            DrawAdventureBall(details, caughtEntry, newForm ? $"{offer.Species} is registered. This form is new." : null);
+            ImGui.SetCursorScreenPos(new Vector2(left, top + 79 * scale));
+            ImGui.BeginDisabled(busy);
+            ImGui.BeginDisabled(!PartyReady || CollectionEditRestriction is not null);
+            if (DrawAccentButton("Battle", new Vector2(95, 31) * scale, CompanionAccent))
+                Run(() => RespondToOffer(encounter, false), "Starting wild battle...");
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Shiny status is revealed in battle. Leaving the area dismisses this encounter.");
+            ImGui.SameLine();
+            if (DrawAccentButton("Ignore", new Vector2(85, 31) * scale, CompanionMuted))
+                Run(() => RespondToOffer(encounter, true), "Continuing exploration...");
+            ImGui.EndDisabled();
+            ImGui.SetCursorScreenPos(pos);
+        }
+        else
+        {
+            var theme = inHousingInterior ? "HOUSING INTERIOR" : current.Theme.ToUpperInvariant() + " HABITAT";
+            Label($"ADVENTURE / {theme}{(current.Catalogued ? "" : " (provisional)")}", 0, CompanionAccent);
+            Label(current.Name, 22, Vector4.One, 1.35f);
+            var levels = $"Wild Lv. {current.MinLevel}-{current.MaxLevel}";
+            var conditions = adventureConditions;
+            var details = conditions is { } c ? $"{levels}    {c.Weather ?? "Weather unavailable"}    {c.Minute / 60:00}:{c.Minute % 60:00} ET" : levels;
+            Label(details, 53, Vector4.One);
+            var total = current.Species.Count;
+            var progress = caught == total && total > 0 ? "Habitat complete" : "Habitat progress";
+            Label($"{progress}     {caught} / {total} caught", 80, Vector4.One);
+            var step = Math.Min(limit, 277 * scale) / Math.Max(1, total);
+            for (var i = 0; i < total; i++)
+            {
+                var cell = new Vector2(left + i * step, top + 104 * scale);
+                draw.AddRectFilled(cell, cell + new Vector2(Math.Max(1, step - 2 * scale), 5 * scale),
+                    ImGui.GetColorU32(i < caught ? new Vector4(.48f, .88f, .67f, 1) : new Vector4(.32f, .38f, .44f, 1)), scale);
+            }
+            if (ImGui.IsMouseHoveringRect(new Vector2(left, top + 50 * scale), new Vector2(left + limit, top + 73 * scale)))
+            {
+                var boosts = conditions is { } env ? $"\n{env.Period} bonus: {string.Join(", ", env.TimeTypes)}" +
+                    (env.WeatherBoost.Length > 0 ? $"\nWeather bonus: {string.Join(", ", env.WeatherBoost)}" : "") : "";
+                ImGui.SetTooltip($"{current.Name} / {current.Theme}\n{details}{boosts}\nPreviously registered Pokémon count. Rare visitors are optional.");
+            }
+        }
+        ImGui.Dummy(size);
+    }
+
+    private void DrawAdventureControls(uint territory, TerritoryContextInfo context, int missing)
+    {
+        var scale = CompanionScale;
+        var width = ImGui.GetContentRegionAvail().X;
+        var columns = width >= 655 * scale ? 3 : width >= 440 * scale ? 2 : 1;
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(10, 9) * scale);
+        ImGui.PushStyleColor(ImGuiCol.TableRowBg, CompanionSurface);
+        ImGui.PushStyleColor(ImGuiCol.TableRowBgAlt, CompanionSurface);
+        if (ImGui.BeginTable("AdventureControls", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV))
+        {
             ImGui.TableNextColumn();
-            ImGui.AlignTextToFramePadding();
-            DrawClippedText($"Pokémon in this area   {current.Species.Count(Caught)} / {current.Species.Count} caught",
-                ImGui.GetContentRegionAvail().X, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
+            ImGui.TextColored(CompanionMuted, "Encounter mode");
+            ImGui.BeginDisabled(busy || walkingOffer is not null);
+            var half = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2;
+            if (DrawCompanionSegment("Exploration", !tracking, half))
+            {
+                tracking = false;
+                joinedOutbreak = null;
+                targetIndex = inspectedSpecies = 0;
+                walk = default;
+            }
+            ImGui.SameLine();
+            var locked = missing != 0 || habitat!.Species.Count == 0;
+            ImGui.BeginDisabled(locked);
+            if (DrawCompanionSegment("Tracking", tracking, -1))
+            {
+                tracking = true;
+                joinedOutbreak = null;
+                adventureWishlistOnly = adventureNotCaughtOnly = false;
+                walk = default;
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(locked ? "Catch every native Pokémon in this area to unlock Tracking." : "Choose a species to increase its encounter rate.");
             ImGui.TableNextColumn();
-            if (DrawCompanionSegment("Any species##AdventureAny", targetIndex == 0, anyWidth)) targetIndex = 0;
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Search the whole pool without a preferred species.");
+            ImGui.TextColored(CompanionMuted, inHousingInterior ? "Indoors / Manual only" : "Encounter method");
+            ImGui.BeginDisabled(inHousingInterior);
+            if (DrawCompanionSegment("Walking", !ManualSearch, half)) SetManual(false);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Find Pokémon on foot or while riding or flying your mount.");
+            ImGui.SameLine();
+            if (DrawCompanionSegment("Manual", ManualSearch, -1)) SetManual(true);
+            ImGui.EndDisabled();
+            ImGui.EndDisabled();
+            if (columns == 3)
+            {
+                ImGui.TableNextColumn();
+                DrawEncounterAction(territory, context, missing);
+            }
             ImGui.EndTable();
         }
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar();
+        if (columns < 3) DrawEncounterAction(territory, context, missing);
+    }
 
-        ImGui.Checkbox("Not caught only", ref adventureNotCaughtOnly);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Hide Pokémon already caught. Any species still searches the full area's pool.");
-        var filtersWidth = ImGui.CalcTextSize("Not caught only").X + ImGui.CalcTextSize("Wishlist only").X
-            + 2 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X) + ImGui.GetStyle().ItemSpacing.X;
-        if (filtersWidth <= ImGui.GetContentRegionAvail().X) ImGui.SameLine();
-        ImGui.Checkbox("Wishlist only", ref adventureWishlistOnly);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Filter by pinned species and forms. Form availability may be unconfirmed.\nGoal pins do not filter encounters. Any species still searches the full pool.");
-        var preferences = LocalWishlist();
-        var pool = AdventurePoolFilter.Apply(current.Species, adventureNotCaughtOnly, targetIndex, Caught,
-            adventureWishlistOnly, appearance => CollectionWishlist.MatchAppearance(preferences, appearance) != WishlistAvailability.None);
-        targetIndex = pool.TargetIndex;
-        if (targetIndex > 0)
+    private void SetManual(bool manual)
+    {
+        if (plugin.Configuration.ManualAdventure == manual) return;
+        plugin.Configuration.ManualAdventure = manual;
+        plugin.Configuration.Save();
+        walk = default;
+    }
+
+    private void DrawEncounterAction(uint territory, TerritoryContextInfo context, int missing)
+    {
+        var size = new Vector2(-1, 30 * CompanionScale);
+        if (!PartyReady)
         {
-            var appearance = current.Species[targetIndex - 1];
-            var display = SpeciesDisplayCatalog.Get(appearance);
-            var kind = display is { Form.Length: > 0 } ? "form" : "species";
-            var id = kind == "form" ? display!.Name : display?.BaseSpecies ?? appearance;
-            DrawWishlistPin(kind, id, CollectionWishlist.Contains(preferences, kind, id) ? "Unpin target" : "Pin target");
+            var empty = trainer!.Party.Count == 0;
+            ImGui.TextColored(CenterAccent, empty ? "Your party is empty." : "Your party has fainted.");
+            if (DrawAccentButton(empty ? "Open PC Storage" : "Pokémon Center", size, CenterAccent)) mainSection = empty ? 2 : 1;
+            return;
         }
+        if (walkingOffer is not null)
+        {
+            ImGui.TextColored(CompanionAccent, "Keep moving to pass by.");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip($"Move {AdventureWalk.WalkAwayDistance} yalms to leave this encounter. You can stop for as long as you like.");
+            ImGui.TextWrapped("Shiny status is revealed in battle.");
+            return;
+        }
+        var target = AdventureTarget;
+        var needsTarget = tracking && target is null;
+        var prompt = needsTarget ? "Choose a target below" : target is not null ? SpeciesDisplayCatalog.Name(target) :
+            missing > 0 ? $"Catch {missing} more to unlock Tracking" : "Tracking unlocked";
+        if (ManualSearch)
+        {
+            var label = target is null ? "Search for Pokémon" : $"Search for {SpeciesDisplayCatalog.Name(target)}";
+            if (ImGui.CalcTextSize(label).X + 16 * CompanionScale > ImGui.GetContentRegionAvail().X) label = "Search for target";
+            ImGui.BeginDisabled(CollectionLocked || needsTarget || habitat!.Species.Count == 0 || territory == 0);
+            if (DrawAccentButton(label + "###WildSearch", size, PokemonGreen))
+                Run(() => Search(territory, context, false), $"Searching {context.LocalizedName}...");
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(AdventureSearchHint(target));
+        }
+        else
+        {
+            var paused = !CanWalk(territory);
+            var coolingDown = DateTimeOffset.UtcNow < walkSearchRetryAt;
+            ImGui.TextColored(paused ? CompanionMuted : PokemonGreen, coolingDown ? "Waiting for the server" : paused ? "Walking paused" : "Walking active");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(AdventureSearchHint(target));
+        }
+        DrawClippedText(prompt, ImGui.GetContentRegionAvail().X, CompanionMuted);
+    }
 
-        var layout = AdventureLayout.FieldGuide(ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ScrollbarSize,
-            ImGui.GetContentRegionAvail().Y, scale, ImGui.GetTextLineHeight(), pool.SpeciesIndices.Length);
+    private string AdventureSearchHint(string? target) =>
+        LocalFieldReport(loadedTerritory) switch
+        {
+            { Rare: true } => "20% chance of a rare visitor on every search.",
+            { Rare: false } outbreak when outbreak.Species == target => "Guaranteed while the outbreak lasts.",
+            _ => target is null ? "Search the whole habitat. Hover a Pokémon for odds." : "65% direct chance. Otherwise, roll from the area pool."
+        };
+
+    private AdventureGrid DrawAdventureGrid(HabitatDto current, FieldReportDto? report, GuideCache guide)
+    {
+        var scale = CompanionScale;
+        var width = ImGui.GetContentRegionAvail().X;
+        var caption = tracking && joinedOutbreak is null ? "Select your target" : "Pokémon in this area";
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(caption);
+        var filters = ImGui.CalcTextSize("AllMissingWishlist").X + 64 * scale;
+        if (width > filters + ImGui.CalcTextSize(caption).X + 16 * scale) ImGui.SameLine(width - filters);
+        if (DrawAccentSmallButton("All", !adventureNotCaughtOnly && !adventureWishlistOnly ? CompanionAccent : CompanionMuted))
+            adventureWishlistOnly = adventureNotCaughtOnly = false;
+        ImGui.SameLine();
+        if (DrawAccentSmallButton("Missing", adventureNotCaughtOnly ? CompanionAccent : CompanionMuted))
+        { adventureNotCaughtOnly = true; adventureWishlistOnly = false; }
+        ImGui.SameLine();
+        if (DrawAccentSmallButton("Wishlist", adventureWishlistOnly ? PokemonYellow : CompanionMuted))
+        { adventureWishlistOnly = true; adventureNotCaughtOnly = false; }
+        var preferences = guide.Wishlist;
+        var filter = (adventureNotCaughtOnly, adventureWishlistOnly, inspectedSpecies);
+        if (guide.Filter != filter)
+        {
+            guide.Filter = filter;
+            guide.Visible = AdventurePoolFilter.Apply(current.Species, adventureNotCaughtOnly, inspectedSpecies, IsSpeciesRegistered,
+                adventureWishlistOnly, appearance => CollectionWishlist.MatchAppearance(preferences, appearance) != WishlistAvailability.None);
+        }
+        var pool = guide.Visible;
+        inspectedSpecies = pool.TargetIndex;
+        var selectionHeight = inspectedSpecies > 0 && walkingOffer is null ? ImGui.GetFrameHeightWithSpacing() : 0;
+        var layout = AdventureLayout.FieldGuide(width - ImGui.GetStyle().ScrollbarSize, ImGui.GetContentRegionAvail().Y - selectionHeight,
+            scale, ImGui.GetTextLineHeight(), pool.SpeciesIndices.Length);
+        var total = guide.Weight;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         if (ImGui.BeginChild("AdventureSpeciesGrid", new Vector2(0, layout.GridHeight), false))
         {
             if (current.Species.Count == 0) ImGui.TextWrapped("No wild Pokémon are available in this territory.");
-            else if (pool.SpeciesIndices.Length == 0) ImGui.TextWrapped(adventureWishlistOnly
-                ? "No wishlist entries match this area's pool and the current filters."
-                : "You've caught every Pokémon in this area. Turn off the filter to see the full field guide.");
+            else if (pool.SpeciesIndices.Length == 0)
+                ImGui.TextWrapped(adventureWishlistOnly ? "No wishlist entries match this habitat." : "You've caught every Pokémon in this habitat.");
             else
             {
-                ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(4, 4) * scale);
+                ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(3, 3) * scale);
                 if (ImGui.BeginTable("AdventureFieldGuide", layout.Columns, ImGuiTableFlags.SizingStretchSame))
                 {
                     foreach (var index in pool.SpeciesIndices)
                     {
                         ImGui.TableNextColumn();
-                        var species = current.Species[index];
-                        if (DrawAdventureSpeciesCard(species, Caught(species), targetIndex == index + 1, layout.CardHeight))
-                            targetIndex = index + 1;
+                        if (!DrawAdventureSpeciesCard(guide.Entries[index], index + 1 == inspectedSpecies, report, total, layout.CardHeight)) continue;
+                        inspectedSpecies = inspectedSpecies == index + 1 ? 0 : index + 1;
+                        if (tracking && joinedOutbreak is null) targetIndex = index + 1;
                     }
                     ImGui.EndTable();
                 }
@@ -142,181 +386,138 @@ public sealed partial class MainWindow
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();
-        DrawAdventureSearchBar(territoryId, context, layout);
-    }
-
-    private void DrawAdventureRaidEntry()
-    {
-        var scale = CompanionScale;
-        var resume = trainer?.ActiveRaidId is not null || raidRoom?.Status is "lobby" or "active" || raidRoom?.CaptureState == "pending";
-        var stacked = ImGui.GetContentRegionAvail().X < 470 * scale;
-        if (ImGui.BeginTable("AdventureRaidEntry", stacked ? 1 : 2, ImGuiTableFlags.SizingStretchProp))
+        if (inspectedSpecies <= 0 || walkingOffer is not null) return layout;
+        var appearance = current.Species[inspectedSpecies - 1];
+        var display = SpeciesDisplayCatalog.Get(appearance);
+        var kind = display is { Form.Length: > 0 } ? "form" : "species";
+        var id = kind == "form" ? display!.Name : display?.BaseSpecies ?? appearance;
+        var right = ImGui.GetCursorScreenPos().X + width;
+        ImGui.TextColored(CompanionAccent, SpeciesDisplayCatalog.Name(appearance));
+        SameLineIfFits("Unpin from wishlist", right);
+        DrawWishlistPin(kind, id, CollectionWishlist.Contains(preferences, kind, id) ? "Unpin from wishlist" : "Add to wishlist");
+        if (!tracking && joinedOutbreak is null && guide.Caught == current.Species.Count)
         {
-            ImGui.TableSetupColumn("Raid info", ImGuiTableColumnFlags.WidthStretch);
-            if (!stacked) ImGui.TableSetupColumn("Open dens", ImGuiTableColumnFlags.WidthFixed, 150 * scale);
-            ImGui.TableNextColumn();
-            ImGui.TextColored(CompanionAccent, "Cooperative Dens");
-            ImGui.PushStyleColor(ImGuiCol.Text, CompanionMuted);
-            ImGui.TextWrapped("Four allies / One owned Pokémon / NPC support");
-            ImGui.PopStyleColor();
-            ImGui.TableNextColumn();
-            if (DrawAccentButton(resume ? "Resume raid" : "Browse raid dens", new Vector2(-1, 32 * scale), PokemonBlue))
-            {
-                if (trainer?.ActiveRaidId is { } activeId && raidRoom?.Id != activeId
-                    || !resume) { raidRoom = null; raidBoard = null; }
-                mainSection = 12;
-                raidRefreshRequested = true;
-                nextRaidPollAt = DateTimeOffset.MinValue;
-            }
-            ImGui.EndTable();
+            SameLineIfFits("Track", right);
+            if (DrawAccentSmallButton("Track", PokemonGreen)) { tracking = true; targetIndex = inspectedSpecies; }
         }
-        ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
+        return layout;
     }
 
-    private static void DrawAdventureHeading(string territoryName, string? theme)
+    private int EncounterWeight(string species) => adventureConditions?.Weight(SpeciesDisplayCatalog.Get(species)?.Types ?? []) ?? 1;
+
+    private static bool DrawAdventureBall(Vector2 pos, bool caught, string? hint = null)
     {
-        var scale = CompanionScale;
-        var badge = theme is null ? "Not surveyed" : $"{theme} habitat";
-        var badgeWidth = ImGui.CalcTextSize(badge).X + 18 * scale;
-        var sideBySide = ImGui.GetContentRegionAvail().X >= badgeWidth + 220 * scale;
-        if (!ImGui.BeginTable("AdventureHeading", sideBySide ? 2 : 1, ImGuiTableFlags.SizingStretchProp)) return;
-        ImGui.TableSetupColumn("Territory", ImGuiTableColumnFlags.WidthStretch);
-        if (sideBySide) ImGui.TableSetupColumn("Habitat", ImGuiTableColumnFlags.WidthFixed, badgeWidth);
-        ImGui.TableNextColumn();
-        ImGui.TextColored(CompanionMuted, "WILD ADVENTURE");
-        var titlePosition = ImGui.GetCursorScreenPos();
-        var titleSize = ImGui.CalcTextSize(territoryName) * 1.2f;
-        if (titleSize.X <= ImGui.GetContentRegionAvail().X)
-        {
-            ImGui.Dummy(titleSize);
-            ImGui.GetWindowDrawList().AddText(ImGui.GetFont(), ImGui.GetFontSize() * 1.2f, titlePosition,
-                ImGui.GetColorU32(ImGuiCol.Text), territoryName);
-        }
-        else ImGui.TextWrapped(territoryName);
-        ImGui.TableNextColumn();
-        var min = ImGui.GetCursorScreenPos() + new Vector2(0, 4 * scale);
-        var size = new Vector2(badgeWidth, ImGui.GetTextLineHeight() + 12 * scale);
-        var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(min, min + size, ImGui.GetColorU32(new Vector4(0.16f, 0.18f, 0.21f, 1)), 4 * scale);
-        draw.AddRect(min, min + size, ImGui.GetColorU32(new Vector4(0.26f, 0.29f, 0.34f, 1)), 4 * scale);
-        draw.AddText(min + new Vector2(9, 6) * scale, ImGui.GetColorU32(CompanionMuted), badge);
-        ImGui.Dummy(size + new Vector2(0, 4 * scale));
-        ImGui.EndTable();
+        var size = new Vector2(16 * CompanionScale);
+        EmeraldUi.Draw(caught ? "caught" : "emptyball", pos, size);
+        if (!ImGui.IsMouseHoveringRect(pos, pos + size)) return false;
+        ImGui.SetTooltip(hint ?? (caught ? "Registered in your Pokédex" : "Missing from your Pokédex"));
+        return true;
     }
 
-    private bool DrawAdventureSpeciesCard(string species, bool caught, bool selected, float height)
+    private bool DrawAdventureSpeciesCard(GuideEntry entry, bool inspected, FieldReportDto? report, int total, float height)
     {
         var scale = CompanionScale;
+        var (species, caught, wish, weight) = entry;
+        var revealed = caught || Seen(species) || wish.Length > 0 || report?.Species == species;
+        var target = AdventureTarget;
+        var selected = target == species;
+        var guaranteed = report is { Rare: false } && report.Species == target;
+        var chance = AdventureLayout.Probability(weight, total, target is not null, selected, guaranteed, report?.Rare == true);
         var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), height);
-        var clicked = ImGui.InvisibleButton($"AdventureSpecies##{species}", size);
+        var clickable = revealed && walkingOffer is null && !busy;
+        var clicked = ImGui.InvisibleButton($"AdventureSpecies##{species}", size) && clickable;
         var hovered = ImGui.IsItemHovered();
-        if (hovered) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        if (hovered && clickable) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
-        var after = ImGui.GetCursorScreenPos();
         var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(min, max, ImGui.GetColorU32(selected ? new Vector4(0.16f, 0.20f, 0.27f, 1)
-            : hovered ? new Vector4(0.15f, 0.17f, 0.21f, 1) : CompanionSurface), 4 * scale);
-        if (hovered) draw.AddRect(min, max, ImGui.GetColorU32(CompanionAccent with { W = 0.14f }), 4 * scale, ImDrawFlags.None, 4 * scale);
-        draw.AddRect(min, max, ImGui.GetColorU32(selected || hovered ? CompanionAccent with { W = selected ? 0.85f : 0.65f }
-            : new Vector4(0.23f, 0.24f, 0.28f, 1)), 4 * scale);
-        draw.AddRectFilled(min + new Vector2(0, 4 * scale), new Vector2(min.X + 3 * scale, max.Y - 4 * scale),
-            ImGui.GetColorU32(selected ? CompanionAccent : new Vector4(0.28f, 0.30f, 0.35f, 1)), 1 * scale);
-        draw.PushClipRect(min + new Vector2(4 * scale, 0), max - new Vector2(4 * scale, 0), true);
-        ImGui.SetCursorScreenPos(min + new Vector2(9, 10) * scale);
-        DrawPokemonIcon(species, false, new Vector2(48 * scale));
-        var textWidth = Math.Max(1, size.X - 72 * scale);
-        ImGui.SetCursorScreenPos(min + new Vector2(64, 13) * scale);
-        DrawClippedText(SpeciesDisplayCatalog.Name(species), textWidth, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        ImGui.SetCursorScreenPos(min + new Vector2(64 * scale, 18 * scale + ImGui.GetTextLineHeight()));
-        var wish = AdventureWishlistLabel(species);
-        var state = caught ? "Caught" : "Not caught";
-        if (wish.Length > 0) state = (wish.Contains("unconfirmed", StringComparison.Ordinal) ? "Form unconfirmed" : "Wanted") + " / " + state;
-        DrawClippedText(state, textWidth, wish.Length > 0 ? PokemonYellow : caught ? new Vector4(0.70f, 0.83f, 0.74f, 1) : CompanionMuted);
-        ImGui.SetCursorScreenPos(new Vector2(min.X + 10 * scale, max.Y - 29 * scale));
-        var types = SpeciesDisplayCatalog.Get(species)?.Types ?? [];
-        var badgeWidth = Math.Max(1, Math.Min(65 * scale, (size.X - 20 * scale - Math.Max(0, types.Length - 1) * 5 * scale) / Math.Max(1, types.Length)));
-        if (types.Length > 0) DrawStarterTypeBadges(types, badgeWidth, scale);
-        else ImGui.TextColored(CompanionMuted, "Types unavailable");
+        var highlighted = inspected || selected;
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(highlighted ? new Vector4(.15f,.2f,.28f,1) :
+            hovered && clickable ? new Vector4(.16f,.17f,.21f,1) : CompanionSurface), 4 * scale);
+        draw.AddRect(min, max, ImGui.GetColorU32(highlighted || hovered && clickable ? CompanionAccent : CompanionPanelBorder), 4 * scale);
+        var side = Math.Min(47 * scale, height - 12 * scale);
+        if (GetFrontSprite(species, false, null) is { } sprite)
+            DrawFittedSpriteAt(sprite.Texture, sprite.Region, min + new Vector2(7 * scale, (height - side) / 2),
+                new Vector2(side), revealed ? uint.MaxValue : ImGui.GetColorU32(new Vector4(.30f,.33f,.41f,1)));
+        var name = revealed ? SpeciesDisplayCatalog.Name(species) : "???";
+        var types = revealed ? SpeciesDisplayCatalog.Get(species)?.Types ?? [] : Array.Empty<string>();
+        var odds = chance.ToString(chance is 0 or 1 ? "P0" : "P1");
+        var oddsWidth = ImGui.CalcTextSize(odds).X;
+        var line = Math.Max(ImGui.GetTextLineHeight(), 16 * scale);
+        var stacked = types.Length > 0 && size.X < (61 + 37 * types.Length + 12) * scale + oddsWidth;
+        var content = line * (stacked ? 3 : 2) + (stacked ? 6 : 5) * scale;
+        var text = min + new Vector2(61 * scale, (height - content) / 2);
+        draw.PushClipRect(new Vector2(text.X, min.Y), max - new Vector2(6 * scale, 0), true);
+        draw.AddText(text, ImGui.GetColorU32(selected ? CompanionAccent : revealed ? Vector4.One : CompanionMuted), name);
+        var second = text + new Vector2(0, line + (stacked ? 3 : 5) * scale);
+        for (var i = 0; i < types.Length; i++)
+            DrawInlineType(types[i], second + new Vector2(i * 37 * scale, 0), 32 * scale, TypeColor(types[i]));
+        var oddsPos = stacked ? second + new Vector2(0, line + 3 * scale) :
+            types.Length == 0 ? second : new Vector2(max.X - oddsWidth - 10 * scale, second.Y);
+        draw.AddText(oddsPos, ImGui.GetColorU32(selected ? CompanionAccent : CompanionMuted), odds);
         draw.PopClipRect();
-        ImGui.SetCursorScreenPos(after);
-        if (hovered) ImGui.SetTooltip($"{SpeciesDisplayCatalog.Name(species)}\n{string.Join(" / ", types)}\n{(caught ? "Registered in your Pokédex" : "Not caught yet")}{(wish.Length > 0 ? "\n" + wish : "")}\nClick to target this Pokémon.");
+        var overBall = DrawAdventureBall(new Vector2(min.X + 40 * scale, max.Y - 19 * scale), caught);
+        if (wish.Length > 0) draw.AddText(min + new Vector2(4, 1) * scale, ImGui.GetColorU32(PokemonYellow), "★");
+        if (hovered && !overBall)
+        {
+            var hint = selected ? joinedOutbreak is null ? "Current Tracking target" : "Mass Outbreak" :
+                tracking && joinedOutbreak is null ? "Select to track." : "Select for wishlist options.";
+            ImGui.SetTooltip(revealed
+                ? $"{name}   /   {odds} encounter chance\n{weight}x habitat weight{(wish.Length > 0 ? "\n" + wish : "")}\n{hint}"
+                : $"Undiscovered Pokémon   /   {odds}\nEncounter it to reveal this entry.");
+        }
         return clicked;
     }
 
-    private void DrawAdventureSearchBar(uint territoryId, TerritoryContextInfo context, AdventureGrid layout)
+    private void DrawAdventureFooter(AdventureGrid layout)
     {
         var scale = CompanionScale;
-        var target = targetIndex == 0 ? null : habitat!.Species[targetIndex - 1];
-        var partyReady = trainer!.Party.Any(pokemon => pokemon.Vitals is null || pokemon.Vitals.Hp > 0);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 10) * scale);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.13f, 0.15f, 0.18f, 1));
-        if (ImGui.BeginChild("AdventureSearchBar", new Vector2(0, layout.ActionHeight), true,
-            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        var columns = layout.StackedActions ? 2 : 4;
+        var gap = 7 * scale;
+        var width = (ImGui.GetContentRegionAvail().X - gap * (columns - 1)) / columns;
+        var height = AdventureLayout.ShortcutHeight(scale, ImGui.GetTextLineHeight());
+        var index = 0;
+        bool Shortcut(string title, string detail, string icon, Vector4 accent)
         {
-            var min = ImGui.GetWindowPos();
-            ImGui.GetWindowDrawList().AddRectFilled(min + new Vector2(0, 4 * scale),
-                min + new Vector2(3 * scale, ImGui.GetWindowSize().Y - 4 * scale), ImGui.GetColorU32(CompanionAccent), scale);
-            if (layout.StackedActions)
-            {
-                DrawAdventureTarget(target, partyReady);
-                DrawAdventureSearchButton(territoryId, context, target, ImGui.GetContentRegionAvail().X, partyReady);
-            }
-            else if (ImGui.BeginTable("AdventureSearchLayout", 2, ImGuiTableFlags.SizingStretchProp))
-            {
-                ImGui.TableSetupColumn("Target", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Search", ImGuiTableColumnFlags.WidthFixed, 220 * scale);
-                ImGui.TableNextColumn(); DrawAdventureTarget(target, partyReady);
-                ImGui.TableNextColumn();
-                ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 6 * scale);
-                DrawAdventureSearchButton(territoryId, context, target, ImGui.GetContentRegionAvail().X, partyReady);
-                ImGui.EndTable();
-            }
-        }
-        ImGui.EndChild();
-        ImGui.PopStyleColor(); ImGui.PopStyleVar();
-    }
-
-    private void DrawAdventureTarget(string? target, bool partyReady)
-    {
-        if (!partyReady)
-        {
-            var empty = trainer!.Party.Count == 0;
-            ImGui.TextColored(empty ? CompanionMuted : CenterAccent, empty ? "Your party is empty." : "Your party has fainted.");
-            return;
+            if (index++ % columns != 0) ImGui.SameLine(0, gap);
+            var clicked = DrawAccentButton($"##Adventure{title}", new Vector2(width, height), accent);
+            if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var draw = ImGui.GetWindowDrawList();
+            var min = ImGui.GetItemRectMin();
+            var max = ImGui.GetItemRectMax();
+            var line = ImGui.GetTextLineHeight();
+            var inset = 10 * scale;
+            var textWidth = Math.Max(ImGui.CalcTextSize(title).X, ImGui.CalcTextSize(detail).X);
+            if (textWidth + 58 * scale <= width &&
+                EmeraldUi.Draw(icon, min + new Vector2(inset, (height - 32 * scale) / 2), new Vector2(32 * scale)))
+                inset += 39 * scale;
+            var text = min + new Vector2(inset, height / 2 - line - 2 * scale);
+            draw.PushClipRect(min, max - new Vector2(6 * scale, 0), true);
+            draw.AddText(text, ImGui.GetColorU32(Vector4.One), title);
+            draw.AddText(text + new Vector2(0, line + 4 * scale), ImGui.GetColorU32(accent), detail);
+            draw.PopClipRect();
+            return clicked;
         }
 
-        DrawClippedText(target is null ? "Any species" : $"Targeting {SpeciesDisplayCatalog.Name(target)}",
-            ImGui.GetContentRegionAvail().X, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        ImGui.PushStyleColor(ImGuiCol.Text, CompanionMuted);
-        ImGui.TextWrapped(target is null ? "Explore the full pool without a preferred species." : "65% encounter weight; other species may appear.");
-        ImGui.PopStyleColor();
-    }
-
-    private void DrawAdventureSearchButton(uint territoryId, TerritoryContextInfo context, string? target, float width, bool partyReady)
-    {
-        var scale = CompanionScale;
-        var size = new Vector2(Math.Max(1, width), 34 * scale);
-        if (!partyReady)
-        {
-            var empty = trainer!.Party.Count == 0;
-            if (DrawAccentButton(empty ? "Open PC Storage" : "Pokémon Center", size, empty ? CompanionAccent : CenterAccent))
-                mainSection = empty ? 2 : 1;
-            return;
-        }
-
-        var waitSeconds = searchCooldown.RemainingSeconds;
-        var label = waitSeconds > 0 ? $"Search again in {waitSeconds}s" : target is null ? "Search for wild Pokémon" : $"Search for {SpeciesDisplayCatalog.Name(target)}";
-        if (ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2 > width && waitSeconds == 0 && target is not null) label = "Search for target";
-        ImGui.BeginDisabled(busy || CollectionLocked || waitSeconds > 0 || habitat!.Species.Count == 0);
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.44f, 0.26f, 0.30f, 1));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.53f, 0.32f, 0.36f, 1));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.39f, 0.22f, 0.26f, 1));
-        if (ImGui.Button($"{label}###WildSearch", size))
-            Run(() => Search(territoryId, context, target), $"Searching {context.LocalizedName}...");
-        ImGui.PopStyleColor(3);
+        var journal = trainer!.Pokedex.Journal;
+        ImGui.BeginDisabled(journal.Total == 0);
+        if (Shortcut("Habitats", $"{journal.Completed} / {journal.Total} complete", "item/leafstone", PokemonGreen))
+            showHabitatJournal = true;
         ImGui.EndDisabled();
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(waitSeconds > 0 ? "The search cooldown is shared across all areas and targets."
-            : target is null ? "Start a wild battle from this territory's pool." : $"Search for {SpeciesDisplayCatalog.Name(target)}. Targeting is not guaranteed.");
+        var highlight = Math.Clamp(plugin.Configuration.FieldReportHighlights, 0, ReportHighlights.Length - 1);
+        if (Shortcut("Report settings", ReportHighlights[highlight], "item/soothebell", CompanionAccent))
+            ImGui.OpenPopup("FieldReportSettings");
+        var pins = LocalWishlist().Pins.Count;
+        if (Shortcut("Wishlist", pins == 0 ? "No pins" : $"{pins} pinned", "item/starsweet", PokemonYellow))
+            requestCollectionWishlist = true;
+        var resume = trainer.ActiveRaidId is not null || raidRoom?.Status is "lobby" or "active" || raidRoom?.CaptureState == "pending";
+        if (Shortcut("Raid dens", resume ? "Resume raid" : "Browse dens", "item/terashard", PokemonBlue))
+        {
+            if (trainer.ActiveRaidId is { } activeId && raidRoom?.Id != activeId || !resume) { raidRoom = null; raidBoard = null; }
+            mainSection = 12;
+            raidRefreshRequested = true;
+            nextRaidPollAt = DateTimeOffset.MinValue;
+        }
+        DrawFieldReportPopup(settingsOnly: true);
     }
 }

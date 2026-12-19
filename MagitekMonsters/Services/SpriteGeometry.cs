@@ -23,13 +23,6 @@ public readonly record struct SpriteRegion(int X, int Y, int Width, int Height)
         return right < 0 ? new SpriteRegion(0, 0, width, height) : new SpriteRegion(left, top, right - left + 1, bottom - top + 1);
     }
 
-    public SpriteRegion Union(SpriteRegion other)
-    {
-        var left = Math.Min(X, other.X);
-        var top = Math.Min(Y, other.Y);
-        return new SpriteRegion(left, top, Math.Max(X + Width, other.X + other.Width) - left, Math.Max(Y + Height, other.Y + other.Height) - top);
-    }
-
     public Vector2 Fit(Vector2 box)
     {
         var ratio = Math.Min(box.X / Math.Max(1, Width), box.Y / Math.Max(1, Height));

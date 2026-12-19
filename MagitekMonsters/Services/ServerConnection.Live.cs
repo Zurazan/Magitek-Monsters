@@ -14,9 +14,10 @@ namespace MagitekMonsters.Services;
 
 public sealed partial class ServerConnection
 {
-    private bool liveEnabled;
+    private readonly bool liveEnabled;
     private HubConnection? activeHub;
     public event Action<long, LiveEvent>? StateReceived;
+    private static readonly JsonSerializerOptions LiveJson = new(JsonSerializerDefaults.Web);
     public bool CanInvoke { get { lock (sync) return activeHub?.State == HubConnectionState.Connected && state is ServerConnectionState.Connected or ServerConnectionState.Syncing; } }
     private async Task<bool> ConnectLive(CancellationTokenSource owner, Action healthy)
     {
@@ -41,10 +42,11 @@ public sealed partial class ServerConnection
                 if (!ReferenceEquals(cancellation, owner) || owner.IsCancellationRequested) return;
                 if (message.Name == "hello")
                 {
-                    var hello = message.Data.Deserialize<LiveHello>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    var hello = message.Data.Deserialize<LiveHello>(LiveJson);
                     if (hello?.Version != LiveProtocol.Version || hello.ProtocolVersion != ProtocolInfo.Version)
                     { update.Require(); state = ServerConnectionState.Incompatible; greeted.TrySetResult(); return; }
-                    generation++; state = ServerConnectionState.Syncing; greeted.TrySetResult();
+                    ObserveServerTime(hello.ServerTime);
+                    BeginSync(); greeted.TrySetResult();
                 }
                 if (message.Battle is not null || message.Raid is not null) StateReceived?.Invoke(generation, message);
                 else EventReceived?.Invoke(message.Name, message.Data.GetRawText());
@@ -69,8 +71,6 @@ public sealed partial class ServerConnection
         { SetState(owner, ServerConnectionState.Unauthorized); return false; }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.UpgradeRequired)
         { update.Require(); SetState(owner, ServerConnectionState.Incompatible); return false; }
-        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
-        { liveEnabled = false; return true; }
         finally { lock (sync) { if (ReferenceEquals(activeHub, hub)) activeHub = null; } }
     }
     public async Task<LiveReply> Invoke(LiveCommand command, CancellationToken token)

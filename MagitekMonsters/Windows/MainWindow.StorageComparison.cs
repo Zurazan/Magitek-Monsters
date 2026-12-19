@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
 namespace MagitekMonsters.Windows;
@@ -21,6 +22,38 @@ public sealed partial class MainWindow
         storageComparisonRight = right;
         storageComparisonSearch = string.Empty;
         requestStorageComparison = true;
+    }
+
+    private void DrawComparisonPicker(int side, PokemonDto? pokemon, string? other)
+    {
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.BeginCombo("##ComparisonPokemon", pokemon is null ? "Choose Pokémon" : $"{pokemon.Nickname} / {pokemon.DisplaySpecies}"))
+        {
+            ImGui.SetNextItemWidth(-1);
+            var changed = ImGui.InputTextWithHint("##CompareSearch", "Search species or nickname...", ref storageComparisonSearch, 80);
+            var matches = GetComparisonMatches(other);
+            ImGui.BeginChild("CompareMatches", new Vector2(0, ImGui.GetTextLineHeightWithSpacing() * 5), false);
+            if (changed || ImGui.IsWindowAppearing()) ImGui.SetScrollY(0);
+            if (matches.Count == 0) ImGui.TextDisabled("No matches.");
+            var clipper = ImGui.ImGuiListClipper();
+            try
+            {
+                clipper.Begin(matches.Count, ImGui.GetTextLineHeightWithSpacing());
+                while (clipper.Step())
+                for (var index = clipper.DisplayStart; index < clipper.DisplayEnd; index++)
+                {
+                    var entry = matches[index];
+                    var location = entry.PartySlot is int slot ? $"Party {slot}" : $"Box {entry.BoxNumber}, slot {entry.BoxSlot}";
+                    if (!ImGui.Selectable($"{entry.Nickname} / {entry.DisplaySpecies} / Lv. {entry.Level} / {location}##{entry.Id}", pokemon?.Id == entry.Id)) continue;
+                    if (side == 0) storageComparisonLeft = entry.Id; else storageComparisonRight = entry.Id;
+                    storageComparisonSearch = string.Empty;
+                    ImGui.CloseCurrentPopup();
+                }
+            }
+            finally { clipper.Destroy(); }
+            ImGui.EndChild();
+            ImGui.EndCombo();
+        }
     }
 
     private void DrawStorageComparison()
@@ -42,38 +75,20 @@ public sealed partial class MainWindow
             {
                 ImGui.TableNextColumn(); ImGui.PushID(side);
                 var pokemon = side == 0 ? left : right;
-                ImGui.SetNextItemWidth(-1);
-                if (ImGui.BeginCombo("##ComparisonPokemon", pokemon is null ? "Choose Pokémon" : $"{pokemon.Nickname} / {pokemon.DisplaySpecies}"))
-                {
-                    ImGui.SetNextItemWidth(-1);
-                    ImGui.InputTextWithHint("##CompareSearch", "Search species or nickname...", ref storageComparisonSearch, 80);
-                    var other = side == 0 ? right?.Id : left?.Id;
-                    var matches = GetComparisonPokemon().Where(entry => entry.Id != other && (storageComparisonSearch.Length == 0
-                        || entry.DisplaySpecies.Contains(storageComparisonSearch, StringComparison.OrdinalIgnoreCase)
-                        || entry.Nickname.Contains(storageComparisonSearch, StringComparison.OrdinalIgnoreCase))).Take(101).ToList();
-                    foreach (var entry in matches.Take(100))
-                    {
-                        var location = entry.PartySlot is int slot ? $"Party {slot}" : $"Box {entry.BoxNumber}, slot {entry.BoxSlot}";
-                        if (ImGui.Selectable($"{entry.Nickname} / {entry.DisplaySpecies} / Lv. {entry.Level} / {location}##{entry.Id}", pokemon?.Id == entry.Id))
-                        {
-                            if (side == 0) storageComparisonLeft = entry.Id; else storageComparisonRight = entry.Id;
-                            storageComparisonSearch = string.Empty;
-                        }
-                    }
-                    if (matches.Count > 100) ImGui.TextDisabled("First 100 matches. Refine your search.");
-                    ImGui.EndCombo();
-                }
+                DrawComparisonPicker(side, pokemon, side == 0 ? right?.Id : left?.Id);
                 if (pokemon is not null)
                 {
-                    DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(78 * scale));
+                    DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(78 * scale), pokemon.Gender);
                     DrawGenderedPokemonText($"{(pokemon.Shiny ? "★ " : "")}{pokemon.DisplaySpecies} / Lv. {pokemon.Level}", pokemon.Gender,
                         ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-                    DrawStarterTypeBadges(pokemon.Types.ToArray(), 64 * scale, scale);
+                    DrawTypeBadges(pokemon.Types);
                     ImGui.TextWrapped($"Nature: {(pokemon.MintNature.Length > 0 ? pokemon.MintNature + " (mint)" : pokemon.Nature)}");
                     ImGui.TextWrapped($"Ability: {pokemon.Ability}");
                     if (ImGui.IsItemHovered()) DrawAbilityTooltip(pokemon);
-                    ImGui.TextWrapped($"Held: {itemCatalog.FirstOrDefault(item => item.Id == pokemon.HeldItem)?.Name ?? (pokemon.HeldItem.Length > 0 ? pokemon.HeldItem : "None")}");
-                    ImGui.TextWrapped($"Tera: {pokemon.TeraType}");
+                    ImGui.TextWrapped($"Held: {CatalogItem(pokemon.HeldItem)?.Name ?? (pokemon.HeldItem.Length > 0 ? pokemon.HeldItem : "None")}");
+                    ImGui.TextUnformatted("Tera");
+                    ImGui.SameLine();
+                    DrawTeraBadge(pokemon.TeraType);
                     ImGui.TextColored(CompanionMuted, $"IV total {StorageBrowser.IvTotal(pokemon)}/186 / {StorageBrowser.PerfectIvs(pokemon)} perfect");
                     ImGui.TextColored(CompanionMuted, $"EV total {pokemon.Evs.Values.Sum()}/510");
                     ImGui.TextWrapped(string.Join(" / ", pokemon.Moves));

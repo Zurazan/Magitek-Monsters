@@ -14,6 +14,7 @@ public sealed class LegendaryProgressDto
 
 public sealed class LegendaryCatalogDto
 {
+    public List<string> RestrictedTradeSpecies { get; set; } = [];
     public List<LegendaryBossDto> Bosses { get; set; } = [];
     public List<string> RequiredBossIds { get; set; } = [];
 }

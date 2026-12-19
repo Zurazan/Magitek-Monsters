@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Contracts;
 using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
@@ -10,49 +11,311 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private enum PartyMenu { Browse, Actions, Swap }
+
+    private static readonly Vector4 PartyFrame = new(.16f, .23f, .32f, 1);
+    private static readonly Vector4 PartyBoard = new(.53f, .64f, .70f, 1);
+    private static readonly Vector4 PartyRim = new(.30f, .40f, .49f, 1);
+    private static readonly Vector4 PartyPaper = new(.98f, .96f, .87f, 1);
+    private static readonly Vector4 PartySlotFill = new(.89f, .93f, .95f, 1);
+    private static readonly Vector4 PartyGold = new(1f, .86f, .55f, 1);
+    private static readonly Vector4 PartyMutedInk = new(.29f, .38f, .46f, 1);
+    private static readonly Vector4 PartyStatusInk = new(.50f, .19f, .24f, 1);
+    private PartyMenu partyMenu;
+
     private void DrawCompanionParty()
     {
-        if (trainer is null) return;
-        var party = trainer.Party.OrderBy(pokemon => pokemon.PartySlot).ToArray();
-        var savedTeams = GetSavedTeams();
-        DrawPartyToolbar(party.Length, savedTeams);
-        DrawPokemonCenter();
+        if (trainer is not { } current) return;
+        var slots = new PokemonDto?[StorageLimits.PartyCapacity];
+        foreach (var pokemon in current.Party)
+            if (pokemon.PartySlot is >= 1 and <= StorageLimits.PartyCapacity)
+                slots[pokemon.PartySlot.Value - 1] = pokemon;
 
-        if (party.Length == 0)
-            ImGui.TextWrapped("Your party is empty. Add Pokémon from PC Storage.");
-        else
+        var lead = Math.Max(0, Array.FindIndex(slots, pokemon => pokemon is not null));
+        var selected = current.Party.Find(pokemon => pokemon.Id == selectedPartyPokemon);
+        if (selected is null)
         {
-            DrawPartySheet(party);
-            var selected = Array.FindIndex(party, pokemon => pokemon.Id == selectedPartyPokemon);
-            if (selected < 0) selected = 0;
-            selectedPartyPokemon = party[selected].Id;
-            DrawPartyInspector(party, selected);
+            selected = slots[lead];
+            selectedPartyPokemon = selected?.Id;
+            if (partyMenu is PartyMenu.Actions or PartyMenu.Swap) partyMenu = PartyMenu.Browse;
         }
 
+        var width = Math.Max(1, ImGui.GetContentRegionAvail().X);
+        var scale = CompanionScale;
+        var heading = ImGui.GetCursorScreenPos();
+        var headerHeight = ImGui.GetTextLineHeight() + 18 * scale;
+        ImGui.Dummy(new Vector2(width, headerHeight));
+        var draw = ImGui.GetWindowDrawList();
+        var end = heading + new Vector2(width, headerHeight);
+        draw.AddRectFilled(heading, end, ImGui.GetColorU32(PartyFrame), 5 * scale, ImDrawFlags.RoundCornersTop);
+        draw.AddLine(new Vector2(heading.X, end.Y - 1), end - new Vector2(0, 1), ImGui.GetColorU32(PartyGold));
+        var count = $"{current.Party.Count}/{StorageLimits.PartyCapacity}";
+        var headingText = heading + new Vector2(12, 9) * scale;
+        var countX = end.X - 12 * scale - ImGui.CalcTextSize(count).X;
+        DrawPartyText(headingText, countX - headingText.X - 8 * scale, "Pokémon Party", Vector4.One);
+        draw.AddText(new Vector2(countX, headingText.Y), ImGui.GetColorU32(PartySlotFill), count);
+
+        DrawPartyRoster(slots, lead, selected);
+
+        selected = current.Party.Find(pokemon => pokemon.Id == selectedPartyPokemon);
+        DrawPartyFooter(selected);
+        DrawCollectionEditNotice();
+
+        ImGui.Spacing();
+        DrawPokemonCenter();
+        var savedTeams = GetSavedTeams();
+        DrawPartyShortcuts(savedTeams, current.Party.Count);
         DrawSavedTeamLibrary(savedTeams);
-        DrawReleaseConfirmation();
         DrawTeamAnalysis();
     }
 
-    private void DrawPartyToolbar(int count, IReadOnlyList<SavedTeamView> savedTeams)
+    private void DrawPartyRoster(PokemonDto?[] slots, int lead, PokemonDto? selected)
     {
-        var width = ImGui.GetContentRegionAvail().X;
-        var right = ImGui.GetCursorScreenPos().X + width;
-        var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var savedLabel = $"Saved teams ({savedTeams.Count})";
-        var toolbarWidth = PartyButtonWidth("PC Storage") + PartyButtonWidth(savedLabel)
-            + PartyButtonWidth("Team analysis") + 2 * spacing;
-        ImGui.BeginGroup();
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Party");
-        ImGui.SameLine();
-        ImGui.TextColored(CompanionMuted, $"{count}/6 Pokémon");
-        ImGui.EndGroup();
-        var headingWidth = ImGui.GetItemRectSize().X;
-        if (headingWidth + toolbarWidth + spacing <= width)
-            ImGui.SameLine(0, width - headingWidth - toolbarWidth);
+        var scale = CompanionScale;
+        var width = Math.Max(1, ImGui.GetContentRegionAvail().X);
+        var board = ImGui.GetCursorScreenPos() - new Vector2(0, ImGui.GetStyle().ItemSpacing.Y);
+        var narrow = width < 315 * scale;
+        var padding = (width < 490 * scale ? 11 : 18) * scale;
+        var gap = (width < 490 * scale ? 12 : 22) * scale;
+        var inner = Math.Max(1, width - 2 * padding);
+        var leadWidth = narrow ? inner : Math.Min(inner * .39f, 300 * scale);
+        var lineupWidth = narrow ? inner : inner - leadWidth - gap;
+        var rowGap = 6 * scale;
+        var line = ImGui.GetTextLineHeight();
+        var rowHeight = Math.Max(49 * scale, 3 * line + 8 * scale);
+        var lineupHeight = (slots.Length - 1) * rowHeight + (slots.Length - 2) * rowGap;
+        var leadHeight = (narrow ? 62 : 76) * scale + 4 * line + 21 * scale;
+        var buttonHeight = Math.Max(24 * scale, ImGui.GetFrameHeight());
+        var menuHeight = 4 * buttonHeight + 13 * scale;
+        var menuOpen = partyMenu == PartyMenu.Actions && selected is not null;
+        var boardHeight = 2 * padding + (narrow
+            ? leadHeight + rowGap + lineupHeight + (menuOpen ? rowGap + menuHeight : 0)
+            : Math.Max(lineupHeight, leadHeight + rowGap + menuHeight));
+
+        ImGui.SetCursorScreenPos(board);
+        ImGui.Dummy(new Vector2(width, boardHeight));
+        var after = ImGui.GetCursorScreenPos();
+        DrawPartyBoard(board, new Vector2(width, boardHeight));
+        var left = board + new Vector2(padding);
+        var right = narrow ? left + new Vector2(0, leadHeight + rowGap) : left + new Vector2(leadWidth + gap, 0);
+        DrawPartySlot(slots[lead], lead, left, new Vector2(leadWidth, leadHeight), true, selected);
+        var row = 0;
+        for (var index = 0; index < slots.Length; index++)
+        {
+            if (index == lead) continue;
+            DrawPartySlot(slots[index], index, right + new Vector2(0, row * (rowHeight + rowGap)),
+                new Vector2(lineupWidth, rowHeight), false, selected);
+            row++;
+        }
+
+        if (menuOpen)
+        {
+            var menuTop = narrow ? right + new Vector2(0, lineupHeight + rowGap) : left + new Vector2(0, leadHeight + rowGap);
+            DrawPartyActions(selected!, menuTop, leadWidth, menuHeight, buttonHeight, slots);
+        }
+        ImGui.SetCursorScreenPos(after);
+    }
+
+    private static void DrawPartyBoard(Vector2 min, Vector2 size)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var max = min + size;
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(PartyBoard));
+        draw.AddQuadFilled(min, min + new Vector2(size.X * .55f, 0), min + new Vector2(size.X * .25f, size.Y),
+            new Vector2(min.X, max.Y), ImGui.GetColorU32(new Vector4(.67f, .75f, .78f, 1)));
+        draw.AddQuadFilled(min + new Vector2(size.X * .84f, 0), new Vector2(max.X, min.Y), max,
+            min + new Vector2(size.X * .57f, size.Y), ImGui.GetColorU32(new Vector4(.45f, .59f, .67f, 1)));
+        var step = Math.Max(1, 7 * CompanionScale);
+        var stripe = ImGui.GetColorU32(new Vector4(.93f, .97f, 1, .10f));
+        for (var y = min.Y + step; y < max.Y; y += step)
+            draw.AddLine(new Vector2(min.X, y), new Vector2(max.X, y), stripe);
+    }
+
+    private void DrawPartySlot(PokemonDto? pokemon, int index, Vector2 min, Vector2 size, bool lead, PokemonDto? selected)
+    {
+        var scale = CompanionScale;
+        var draw = ImGui.GetWindowDrawList();
+        var max = min + size;
+        var line = ImGui.GetTextLineHeight();
+        if (pokemon is null)
+        {
+            draw.AddRectFilled(min, max, ImGui.GetColorU32(PartyBoard), 4 * scale);
+            draw.AddRect(min, max, ImGui.GetColorU32(PartyRim), 4 * scale);
+            DrawPartyText(min + new Vector2(8 * scale, (size.Y - line) / 2), size.X - 16 * scale,
+                $"Empty slot {index + 1}", CommandInk);
+            return;
+        }
+
+        var highlighted = pokemon.Id == selectedPartyPokemon;
+        var swapping = partyMenu == PartyMenu.Swap;
+        var canTarget = !swapping || selected is not null && !highlighted && !PartyMovementLocked(selected) && !PartyMovementLocked(pokemon);
+        ImGui.SetCursorScreenPos(min);
+        ImGui.BeginDisabled(!canTarget);
+        var clicked = ImGui.Button($"##PartySlot{index + 1}", size);
+        ImGui.EndDisabled();
+        var hovered = ImGui.IsItemHovered();
+        var focused = ImGui.IsItemFocused();
+        var vital = CompanionVital(pokemon);
+        var fainted = vital?.Hp == 0;
+        var fill = highlighted ? new Vector4(1, .95f, .82f, 1) : lead ? PartyPaper : PartySlotFill;
+        if (fainted && !highlighted) fill = Vector4.Lerp(fill, PartyBoard, .28f);
+        if (hovered) fill = Vector4.Lerp(fill, Vector4.One, .32f);
+        draw.AddRectFilled(min + new Vector2(0, 2 * scale), max + new Vector2(0, 2 * scale), ImGui.GetColorU32(PartyRim), 4 * scale);
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(fill), 4 * scale);
+        draw.AddRect(min, max, ImGui.GetColorU32(highlighted ? PartyGold : PartyRim), 4 * scale, ImDrawFlags.None, (highlighted ? 2 : 1) * scale);
+        if (focused && !highlighted)
+            draw.AddRect(min + new Vector2(2 * scale), max - new Vector2(2 * scale), ImGui.GetColorU32(CommandInk), 3 * scale);
+        if (highlighted)
+        {
+            var tip = new Vector2(min.X - 2 * scale, (min.Y + max.Y) / 2);
+            draw.AddTriangleFilled(tip + new Vector2(-6, -5) * scale, tip, tip + new Vector2(-6, 5) * scale, ImGui.GetColorU32(PartyFrame));
+        }
+
+        DrawPartySlotContent(pokemon, vital, min, size, lead, hovered);
+
+        if (!clicked) return;
+        if (swapping && selected?.PartySlot is int from && pokemon.PartySlot is int to)
+        {
+            PlaceStoragePokemon(selected.Id, new StorageSlotPlacement(StorageLimits.PartyLocation, from, StorageLimits.PartyLocation, to, pokemon.Id));
+            partyMenu = PartyMenu.Browse;
+        }
+        else
+        {
+            selectedPartyPokemon = pokemon.Id;
+            partyMenu = PartyMenu.Actions;
+        }
+    }
+
+    private void DrawPartySlotContent(PokemonDto pokemon, LeagueVitalDto? vital, Vector2 min, Vector2 size, bool lead, bool hovered)
+    {
+        var scale = CompanionScale;
+        var line = ImGui.GetTextLineHeight();
+        var padding = (lead ? 9 : 6) * scale;
+        var art = lead ? new Vector2(size.X - 2 * padding, size.Y - 4 * line - 21 * scale)
+            : new Vector2(Math.Min(size.X * .25f, 42 * scale), Math.Min(size.Y - 2 * padding, 39 * scale));
+        var artMin = min + new Vector2(padding, lead ? padding + line + 3 * scale : (size.Y - art.Y) / 2);
+        var draw = ImGui.GetWindowDrawList();
+        if (lead) DrawPartyText(min + new Vector2(padding), size.X - 2 * padding, "Lead Pokémon", PartyMutedInk);
+        draw.AddRectFilled(artMin, artMin + art, ImGui.GetColorU32(new Vector4(.76f, .83f, .87f, 1)), 3 * scale);
+        var sprite = lead ? new Vector2(Math.Min(88 * scale, art.X), art.Y - 8 * scale) : art;
+        var spriteMin = artMin + (art - sprite) / 2;
+        if (vital?.Hp == 0)
+        {
+            if (GetFrontSprite(pokemon.Appearance, pokemon.Shiny, pokemon.Gender) is { } fainted)
+                DrawFittedSpriteAt(fainted.Texture, fainted.Region, spriteMin, sprite, ImGui.GetColorU32(Vector4.One with { W = .56f }));
+        }
+        else DrawPokemonImageAt(pokemon.Appearance, pokemon.Shiny, spriteMin, sprite, pokemon.Gender);
+
+        var itemSize = (lead ? 20 : 15) * scale;
+        if (pokemon.HeldItem.Length > 0 && !DrawItemImageAt(pokemon.HeldItem, artMin + art - new Vector2(itemSize), new Vector2(itemSize)))
+            DrawHeldMark(pokemon.HeldItem, artMin, art);
+
+        var content = lead ? new Vector2(artMin.X, artMin.Y + art.Y + 3 * scale)
+            : min + new Vector2(art.X + 2 * padding, (size.Y - 3 * line) / 2);
+        var textWidth = Math.Max(1, min.X + size.X - padding - content.X);
+        var level = $"Lv. {pokemon.Level}";
+        var levelWidth = ImGui.CalcTextSize(level).X;
+        var levelX = content.X + textWidth - levelWidth;
+        var gender = PokemonGenderMark(pokemon.Gender);
+        var genderSize = Math.Min(line, 14 * scale);
+        var name = PartyPokemonName(pokemon);
+        var nameWidth = Math.Max(1, levelX - content.X - 5 * scale - (gender is null ? 0 : genderSize + 2 * scale));
+        DrawPartyText(content, nameWidth, name, CommandInk);
+        if (gender is { } mark)
+            DrawPokemonGenderMark(mark, content + new Vector2(Math.Min(nameWidth, ImGui.CalcTextSize(name).X) + 2 * scale, (line - genderSize) / 2), genderSize);
+        DrawPartyText(new Vector2(levelX, content.Y), levelWidth, level, PartyMutedInk);
+
+        DrawPartyHealth(content + new Vector2(0, line), textWidth, vital);
+        var condition = vital is null ? "" : PartyHealthStatus(vital);
+        var (moves, evolutions) = GetPokemonAlerts(pokemon.Id);
+        var notice = moves > 0 ? "Move ready" : evolutions > 0 ? "Evolution ready" : "";
+        var detail = condition.Length > 0 && notice.Length > 0 ? $"{condition} / {notice}" : condition + notice;
+        if (detail.Length > 0)
+            DrawPartyText(content + new Vector2(0, 2 * line), textWidth, detail, condition.Length > 0 ? PartyStatusInk : new Vector4(.42f, .30f, .10f, 1));
+        if (hovered)
+        {
+            if (pokemon.HeldItem.Length > 0 && ImGui.IsMouseHoveringRect(artMin + art - new Vector2(itemSize), artMin + art))
+                ImGui.SetTooltip(CatalogItem(pokemon.HeldItem)?.Name ?? pokemon.HeldItem);
+            else if (ImGui.CalcTextSize(name).X > nameWidth) ImGui.SetTooltip(name);
+            else if (detail.Length > 0 && ImGui.CalcTextSize(detail).X > textWidth) ImGui.SetTooltip(detail);
+        }
+    }
+
+    private static void DrawPartyHealth(Vector2 origin, float width, LeagueVitalDto? vital)
+    {
+        if (vital is null)
+        {
+            DrawPartyText(origin, width, "HP unavailable", PartyMutedInk);
+            return;
+        }
+
+        var scale = CompanionScale;
+        const string label = "HP";
+        var value = $"{vital.Hp}/{vital.MaxHp}";
+        var start = ImGui.CalcTextSize(label).X + 5 * scale;
+        var valueWidth = ImGui.CalcTextSize(value).X;
+        if (width < start + valueWidth + 18 * scale)
+        {
+            DrawPartyText(origin, width, $"HP {value}", CommandInk);
+            return;
+        }
+
+        var draw = ImGui.GetWindowDrawList();
+        DrawPartyText(origin, start, label, PartyMutedInk);
+        DrawPartyText(origin + new Vector2(width - valueWidth, 0), valueWidth, value, CommandInk);
+        var barWidth = width - start - valueWidth - 5 * scale;
+        var height = 5 * scale;
+        var min = origin + new Vector2(start, (ImGui.GetTextLineHeight() - height) / 2);
+        var ratio = Math.Clamp(vital.Hp / (float)Math.Max(1, vital.MaxHp), 0, 1);
+        var color = ratio > .5f ? new Vector4(.20f, .52f, .38f, 1)
+            : ratio > .2f ? new Vector4(.74f, .46f, .14f, 1) : new Vector4(.69f, .25f, .28f, 1);
+        draw.AddRectFilled(min, min + new Vector2(barWidth, height), ImGui.GetColorU32(PartyRim with { W = .34f }), 2 * scale);
+        if (ratio > 0)
+            draw.AddRectFilled(min, min + new Vector2(barWidth * ratio, height), ImGui.GetColorU32(color), 2 * scale);
+    }
+
+    private void DrawPartyActions(PokemonDto pokemon, Vector2 origin, float width, float height, float buttonHeight, PokemonDto?[] slots)
+    {
+        var scale = CompanionScale;
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(origin, origin + new Vector2(width, height), ImGui.GetColorU32(PartyPaper), 4 * scale);
+        draw.AddRect(origin, origin + new Vector2(width, height), ImGui.GetColorU32(PartyFrame), 4 * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.ButtonTextAlign, new Vector2(0, .5f));
+        var size = new Vector2(Math.Max(1, width - 10 * scale), buttonHeight);
+        if (Action("Summary", 0))
+            OpenPokemonSummary(pokemon.Id);
+        if (Action("Moves", 1))
+            OpenPokemonSummary(pokemon.Id, PokemonSummaryPanel.Moves);
+
+        var locked = PartyMovementLocked(pokemon);
+        ImGui.BeginDisabled(locked || !slots.Any(other => other is not null && other.Id != pokemon.Id && !PartyMovementLocked(other)));
+        if (Action("Swap", 2)) partyMenu = PartyMenu.Swap;
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(locked || trainer!.Party.Count <= 1);
+        if (Action("Send to PC", 3))
+        {
+            partyMenu = PartyMenu.Browse;
+            Run(() => MovePokemon(pokemon.Id, "storage"), $"Storing {PartyPokemonName(pokemon)}...");
+        }
+        ImGui.EndDisabled();
+        ImGui.PopStyleVar();
+
+        bool Action(string label, int row)
+        {
+            ImGui.SetCursorScreenPos(origin + new Vector2(5 * scale, 5 * scale + row * (buttonHeight + scale)));
+            return CommandButton(label, size, row == 1 && GetPokemonAlerts(pokemon.Id).Moves > 0 ? PartyGold : PartyPaper);
+        }
+    }
+
+    private bool PartyMovementLocked(PokemonDto pokemon) =>
+        CollectionLocked || pendingStorageBatch is not null || pokemon.TradeLockId is not null || pokemon.FusionHostId.Length > 0;
+
+    private void DrawPartyShortcuts(IReadOnlyList<SavedTeamView> savedTeams, int count)
+    {
+        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         if (DrawAccentButton("PC Storage", Vector2.Zero, CompanionAccent)) mainSection = 2;
-        SameLineIfFits(savedLabel, right);
+        SameLineIfFits($"Saved teams ({savedTeams.Count})", right);
         DrawSavedTeamButton(savedTeams);
         SameLineIfFits("Team analysis", right);
         ImGui.BeginDisabled(count == 0);
@@ -61,93 +324,57 @@ public sealed partial class MainWindow
         if (InventoryCount("expshare") > 0) ImGui.TextDisabled("EXP Share: double party EXP");
     }
 
-    private void DrawPartySheet(PokemonDto[] party)
+    private void DrawPartyFooter(PokemonDto? selected)
     {
-        var scale = CompanionScale;
-        var width = ImGui.GetContentRegionAvail().X;
-        var columns = width >= 540 * scale ? 3 : width >= 295 * scale ? 2 : 1;
-        if (!party.Any(pokemon => pokemon.Id == selectedPartyPokemon)) selectedPartyPokemon = party[0].Id;
-        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(3, 3) * scale);
-        if (ImGui.BeginTable("PartySheet", columns, ImGuiTableFlags.SizingStretchSame))
+        var prompt = partyMenu switch
         {
-            for (var index = 0; index < 6; index++)
-            {
-                ImGui.TableNextColumn();
-                if (index >= party.Length)
-                {
-                    DrawPartySlot(null, index);
-                    continue;
-                }
-                var pokemon = party[index];
-                if (DrawPartySlot(pokemon, index) && selectedPartyPokemon != pokemon.Id)
-                {
-                    selectedPartyPokemon = pokemon.Id;
-                    pokemonMovesOpen = false;
-                }
-            }
-            ImGui.EndTable();
+            PartyMenu.Actions when selected is not null => $"What will you do with {PartyPokemonName(selected)}?",
+            PartyMenu.Swap when selected is not null => $"Swap {PartyPokemonName(selected)} with whom?",
+            _ => selected is null ? "Add Pokémon from PC Storage." : "Choose a Pokémon."
+        };
+        var back = partyMenu is PartyMenu.Actions or PartyMenu.Swap ? "Cancel" : "Back";
+        var scale = CompanionScale;
+        var width = Math.Max(1, ImGui.GetContentRegionAvail().X);
+        var origin = ImGui.GetCursorScreenPos() - new Vector2(0, ImGui.GetStyle().ItemSpacing.Y);
+        var pad = 7 * scale;
+        var buttonHeight = Math.Max(34 * scale, ImGui.GetFrameHeight());
+        var backWidth = PartyButtonWidth(back) + 10 * scale;
+        var stacked = width - backWidth - 3 * pad < 140 * scale;
+        var panelWidth = Math.Max(1, width - 2 * pad - (stacked ? 0 : backWidth + pad));
+        var textWidth = Math.Max(1, panelWidth - 2 * pad);
+        var textHeight = ImGui.CalcTextSize(prompt, false, textWidth).Y;
+        var panelHeight = Math.Max(buttonHeight, textHeight + 2 * pad);
+        var bottom = origin + new Vector2(width, panelHeight + 2 * pad + (stacked ? buttonHeight + pad : 0));
+        ImGui.SetCursorScreenPos(origin);
+        ImGui.Dummy(bottom - origin);
+        var after = ImGui.GetCursorScreenPos();
+
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(origin, bottom, ImGui.GetColorU32(PartyFrame), 5 * scale, ImDrawFlags.RoundCornersBottom);
+        draw.AddLine(origin, new Vector2(bottom.X, origin.Y), ImGui.GetColorU32(PartyGold));
+        var panel = origin + new Vector2(pad);
+        draw.AddRectFilled(panel, panel + new Vector2(panelWidth, panelHeight), ImGui.GetColorU32(PartyPaper), 4 * scale);
+        draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), panel + new Vector2(pad, (panelHeight - textHeight) / 2),
+            ImGui.GetColorU32(CommandInk), prompt, textWidth);
+
+        var x = Math.Max(panel.X, bottom.X - pad - backWidth);
+        var y = stacked ? panel.Y + panelHeight + pad : panel.Y + (panelHeight - buttonHeight) / 2;
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        if (CommandButton(back, new Vector2(backWidth, buttonHeight), PartySlotFill))
+        {
+            if (partyMenu == PartyMenu.Browse) mainSection = 0;
+            partyMenu = PartyMenu.Browse;
         }
-        ImGui.PopStyleVar();
+        ImGui.SetCursorScreenPos(after);
     }
 
-    private bool DrawPartySlot(PokemonDto? pokemon, int index)
+    private static void DrawPartyText(Vector2 origin, float width, string text, Vector4 color)
     {
-        var scale = CompanionScale;
-        var pad = 7 * scale;
-        var art = 40 * scale;
-        var line = ImGui.GetTextLineHeight();
-        var gap = 3 * scale;
-        var width = ImGui.GetContentRegionAvail().X;
-        var textWidth = Math.Max(1, width - art - 3 * pad);
-        var name = pokemon is null ? $"Empty slot {index + 1}" : PartyPokemonName(pokemon);
-        var gender = PokemonGenderMark(pokemon?.Gender);
-        var nameWidth = Math.Max(1, textWidth - (gender is null ? 0 : line + gap));
-        var role = pokemon is null ? "" : $"{(index == 0 ? "Lead" : $"Slot {index + 1}")} / Lv. {pokemon.Level}";
-        var vital = pokemon is null ? null : CompanionVital(pokemon);
-        var condition = vital is not null ? PartyHealthStatus(vital) : "";
-        var hasMove = pokemon is not null && trainer!.PendingMoves.Any(move => move.PokemonId == pokemon.Id);
-        var notice = hasMove && condition.Length > 0 ? $"{condition} / Move ready" : hasMove ? "Move ready" : condition;
-        var nameHeight = ImGui.CalcTextSize(name, false, nameWidth).Y;
-        var roleHeight = ImGui.CalcTextSize(role, false, textWidth).Y;
-        var noticeHeight = notice.Length > 0 ? ImGui.CalcTextSize(notice, false, textWidth).Y : line;
-        var headingHeight = Math.Max(art, Math.Max(line, nameHeight) + Math.Max(line, roleHeight) + noticeHeight + 2 * gap);
-        var height = 2 * pad + headingHeight + line * 2 + 2 * gap;
-        var selected = pokemon is not null && selectedPartyPokemon == pokemon.Id;
-        ImGui.PushID(index);
-        var clicked = DrawPveCardSurface("PartySlot", height, selected, out var min, out _, out var after, pokemon is not null);
-        if (pokemon is null)
-        {
-            var emptyWidth = ImGui.CalcTextSize(name).X;
-            ImGui.GetWindowDrawList().AddText(min + new Vector2(Math.Max(pad, (width - emptyWidth) / 2), (height - line) / 2),
-                ImGui.GetColorU32(CompanionMuted), name);
-            ImGui.PopID();
-            return false;
-        }
-
-        var (experience, experienceLabel) = ExperienceProgress(pokemon);
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip($"{name}{(gender is { } mark ? $" / {mark.Label}" : "")}\n{role}\n{experienceLabel}");
-        DrawPokemonIconAt(pokemon.Appearance, pokemon.Shiny, min + new Vector2(pad, pad), new Vector2(art));
-        var content = min + new Vector2(art + 2 * pad, pad);
+        if (width <= 0) return;
         var draw = ImGui.GetWindowDrawList();
-        draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), content, ImGui.GetColorU32(selected ? CompanionAccent : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]), name, nameWidth);
-        if (gender is { } icon)
-            DrawPokemonGenderMark(icon, min + new Vector2(width - pad - line, pad), line);
-        content.Y += nameHeight + gap;
-        draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), content, ImGui.GetColorU32(index == 0 ? CompanionAccent : CompanionMuted), role, textWidth);
-        content.Y += roleHeight + gap;
-        if (notice.Length > 0)
-            draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), content, ImGui.GetColorU32(hasMove ? PokemonYellow : CenterAccent), notice, textWidth);
-
-        var hp = vital is null ? "HP unavailable" : $"HP {vital.Hp}/{vital.MaxHp}";
-        var xp = pokemon.Level >= 100 ? "MAX LEVEL" : $"EXP {(int)(experience * 100)}%";
-        var labelWidth = Math.Max(60 * scale, Math.Max(ImGui.CalcTextSize(hp).X, ImGui.CalcTextSize(xp).X));
-        var start = min + new Vector2(pad, pad + headingHeight + gap);
-        DrawPartyMeter(start, width - 2 * pad, labelWidth, hp, vital is null ? 0 : vital.Hp / (float)Math.Max(1, vital.MaxHp), HpBarRed);
-        DrawPartyMeter(start + new Vector2(0, line + gap), width - 2 * pad, labelWidth, xp, experience, ExpBarBlue);
-        ImGui.SetCursorScreenPos(after);
-        ImGui.PopID();
-        return clicked;
+        draw.PushClipRect(origin, origin + new Vector2(width, ImGui.GetTextLineHeight()), true);
+        draw.AddText(origin, ImGui.GetColorU32(color), text);
+        draw.PopClipRect();
     }
 
     private static string PartyHealthStatus(LeagueVitalDto vital) => vital.Hp == 0 ? "Fainted" : vital.Status.ToLowerInvariant() switch
@@ -159,184 +386,6 @@ public sealed partial class MainWindow
         "frz" => "Frozen",
         _ => vital.Status
     };
-
-    private static void DrawPartyMeter(Vector2 origin, float width, float labelWidth, string label, float ratio, Vector4 fill)
-    {
-        var scale = CompanionScale;
-        var barWidth = width - labelWidth - 6 * scale;
-        var draw = ImGui.GetWindowDrawList();
-        var labelX = origin.X + Math.Max(0, width - ImGui.CalcTextSize(label).X);
-        draw.AddText(new Vector2(labelX, origin.Y), ImGui.GetColorU32(CompanionMuted), label);
-        if (barWidth < 1) return;
-        var height = 4 * scale;
-        var min = origin + new Vector2(0, (ImGui.GetTextLineHeight() - height) / 2);
-        draw.AddRectFilled(min, min + new Vector2(barWidth, height), ImGui.GetColorU32(new Vector4(.035f, .045f, .07f, 1)), scale);
-        if (ratio > 0)
-            draw.AddRectFilled(min, min + new Vector2(barWidth * Math.Clamp(ratio, 0, 1), height), ImGui.GetColorU32(fill), scale);
-    }
-
-    private void DrawPartyInspector(PokemonDto[] party, int index)
-    {
-        var pokemon = party[index];
-        var scale = CompanionScale;
-        ImGui.PushID(pokemon.Id);
-        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(9, 7) * scale);
-        if (ImGui.BeginTable("PartyInspector", 1, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersOuter))
-        {
-            ImGui.TableNextColumn();
-            ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(CompanionSurface));
-            var pending = trainer!.PendingMoves.Count(move => move.PokemonId == pokemon.Id);
-            var locked = CollectionLocked || pokemon.FusionHostId.Length > 0 || pokemon.TradeLockId is not null;
-            DrawPartyInspectorHeader(pokemon, pending);
-            ImGui.Separator();
-            if (pokemon.FusionHostId.Length > 0)
-                ImGui.TextWrapped("This Pokémon is a fusion partner. Unfuse the host to edit it.");
-            else if (pokemonMovesOpen)
-            {
-                DrawPartyKnownMoves(pokemon);
-                ImGui.BeginDisabled(locked);
-                DrawCompanionPendingMove(pokemon, compact: true);
-                DrawMoveRelearner(pokemon);
-                DrawMoveLicenses(pokemon);
-                ImGui.EndDisabled();
-            }
-            else
-            {
-                DrawPartyProperties(pokemon);
-                if (ImGui.CollapsingHeader("Stats")) DrawCompanionStats(pokemon);
-                ImGui.BeginDisabled(locked);
-                DrawReadyEvolutionActions(pokemon);
-                ImGui.EndDisabled();
-            }
-            ImGui.Separator();
-            DrawPartyOrderControls(party, index, locked);
-            ImGui.EndTable();
-        }
-        ImGui.PopStyleVar();
-        ImGui.PopID();
-    }
-
-    private void DrawPartyInspectorHeader(PokemonDto pokemon, int pending)
-    {
-        var scale = CompanionScale;
-        var width = ImGui.GetContentRegionAvail().X;
-        var right = ImGui.GetCursorScreenPos().X + width;
-        var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var movesLabel = pending > 0 ? $"Moves ({pending})" : "Moves";
-        var toolsWidth = PartyButtonWidth("Summary") + PartyButtonWidth(movesLabel) + PartyButtonWidth("Full summary") + 2 * spacing;
-        ImGui.BeginGroup();
-        DrawPokemonIcon(pokemon.Appearance, pokemon.Shiny, new Vector2(44 * scale));
-        ImGui.SameLine();
-        ImGui.BeginGroup();
-        DrawGenderedPokemonText(PartyPokemonName(pokemon), pokemon.Gender, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-        if (pokemon.Types.Count > 0)
-            DrawStarterTypeBadges(pokemon.Types.ToArray(), Math.Max(1, Math.Min(58 * scale,
-                (ImGui.GetContentRegionAvail().X - (pokemon.Types.Count - 1) * 5 * scale) / pokemon.Types.Count)), scale);
-        ImGui.EndGroup();
-        ImGui.EndGroup();
-        var headingWidth = ImGui.GetItemRectSize().X;
-        if (headingWidth + toolsWidth + spacing <= width)
-            ImGui.SameLine(0, width - headingWidth - toolsWidth);
-        if (DrawAccentButton("Summary", Vector2.Zero, pokemonMovesOpen ? CompanionMuted : CompanionAccent)) pokemonMovesOpen = false;
-        SameLineIfFits(movesLabel, right);
-        if (DrawAccentButton(movesLabel + "###PartyMoves", Vector2.Zero,
-            pokemonMovesOpen ? CompanionAccent : pending > 0 ? PokemonYellow : CompanionMuted)) pokemonMovesOpen = true;
-        SameLineIfFits("Full summary", right);
-        if (DrawAccentButton("Full summary", Vector2.Zero, CompanionAccent)) OpenPokemonSummary(pokemon.Id);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Manage held items, training, evolution, and forms.");
-    }
-
-    private void DrawPartyProperties(PokemonDto pokemon)
-    {
-        var columns = ImGui.GetContentRegionAvail().X >= 465 * CompanionScale ? 4 : 2;
-        if (!ImGui.BeginTable("PartyProperties", columns, ImGuiTableFlags.SizingStretchSame)) return;
-        ImGui.TableNextColumn();
-        ImGui.TextDisabled("Ability");
-        ImGui.TextWrapped(pokemon.Ability);
-        DrawAbilityTooltip(pokemon);
-        ImGui.TableNextColumn();
-        ImGui.TextDisabled("Nature");
-        ImGui.TextWrapped(string.IsNullOrWhiteSpace(pokemon.MintNature) ? pokemon.Nature : pokemon.MintNature);
-        ImGui.TableNextColumn();
-        ImGui.TextDisabled("Held item");
-        if (pokemon.HeldItem.Length > 0)
-        {
-            DrawItemImage(pokemon.HeldItem, new Vector2(16 * CompanionScale));
-            ImGui.SameLine(0, 4 * CompanionScale);
-        }
-        ImGui.TextWrapped(itemCatalog.FirstOrDefault(item => item.Id == pokemon.HeldItem)?.Name
-            ?? (pokemon.HeldItem.Length == 0 ? "None" : pokemon.HeldItem));
-        ImGui.TableNextColumn();
-        ImGui.TextDisabled("Tera type");
-        ImGui.TextWrapped(pokemon.TeraType);
-        ImGui.EndTable();
-    }
-
-    private void DrawPartyKnownMoves(PokemonDto pokemon)
-    {
-        var build = GetPokemonBuild(pokemon);
-        var vital = CompanionVital(pokemon);
-        var columns = ImGui.GetContentRegionAvail().X >= 280 * CompanionScale ? 2 : 1;
-        if (ImGui.BeginTable("PartyKnownMoves", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.Borders))
-        {
-            foreach (var name in pokemon.Moves)
-            {
-                ImGui.TableNextColumn();
-                var move = build?.Moves.FirstOrDefault(entry => entry.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                var moveId = SpriteNames.Normalize(name).ToLowerInvariant();
-                var pp = vital?.Moves.FirstOrDefault(entry => entry.Id == moveId);
-                ImGui.TextWrapped(name);
-                if (move is not null && ImGui.IsItemHovered())
-                    ImGui.SetTooltip($"{move.Description}\nPower {move.Power} / Accuracy {move.Accuracy?.ToString() ?? "Always"}");
-                var detail = pp is null ? (move is null ? "" : $"{move.Pp} PP") : $"{pp.Pp}/{pp.MaxPp} PP";
-                if (move is not null)
-                {
-                    ImGui.TextColored(TypeColor(move.Type), move.Type);
-                    SameLineIfFits(detail, ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X);
-                }
-                if (detail.Length > 0) ImGui.TextDisabled(detail);
-            }
-            ImGui.EndTable();
-        }
-    }
-
-    private void DrawPartyOrderControls(PokemonDto[] party, int index, bool locked)
-    {
-        var pokemon = party[index];
-        var width = ImGui.GetContentRegionAvail().X;
-        var right = ImGui.GetCursorScreenPos().X + width;
-        ImGui.BeginGroup();
-        DrawPartyOrderButton(index == 0 ? "Current lead" : "Set as lead", 0, index == 0, CompanionAccent);
-        if (index > 0 && ImGui.IsItemHovered()) ImGui.SetTooltip($"Swap with {party[0].Nickname}, the current lead.");
-        SameLineIfFits("Move up", right);
-        DrawPartyOrderButton("Move up", index - 1, index == 0, CompanionMuted);
-        SameLineIfFits("Move down", right);
-        DrawPartyOrderButton("Move down", index + 1, index == party.Length - 1, CompanionMuted);
-        ImGui.EndGroup();
-        var orderWidth = ImGui.GetItemRectSize().X;
-        var storageWidth = PartyButtonWidth("Send to PC");
-        if (orderWidth + ImGui.GetStyle().ItemSpacing.X + storageWidth <= width)
-            ImGui.SameLine(0, width - orderWidth - storageWidth);
-
-        ImGui.BeginDisabled(locked || party.Length == 1);
-        if (DrawAccentButton("Send to PC", Vector2.Zero, PokemonOrange))
-            Run(() => MovePokemon(pokemon.Id, "storage"), $"Storing {pokemon.Nickname}...");
-        ImGui.EndDisabled();
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-        {
-            if (locked) ImGui.SetTooltip("This Pokémon cannot be moved right now.");
-            else if (party.Length == 1) ImGui.SetTooltip("Keep at least one Pokémon in your party.");
-        }
-
-        void DrawPartyOrderButton(string label, int target, bool isBoundary, Vector4 accent)
-        {
-            var slot = isBoundary ? null : party[target].PartySlot;
-            ImGui.BeginDisabled(locked || slot is null);
-            if (DrawAccentButton(label, Vector2.Zero, accent) && slot is int partySlot)
-                Run(() => ReorderPokemon(pokemon.Id, partySlot), $"Reordering {pokemon.Nickname}...");
-            ImGui.EndDisabled();
-        }
-    }
 
     private static string PartyPokemonName(PokemonDto pokemon) =>
         $"{(pokemon.Shiny ? "★ " : "")}{(pokemon.Nickname.Length == 0 ? pokemon.DisplaySpecies : pokemon.Nickname)}{(pokemon.Favorite ? " [FAV]" : "")}";

@@ -6,7 +6,7 @@ using MagitekMonsters.Models;
 namespace MagitekMonsters.Services;
 
 public enum GameNoticeKind { Info, Success, Warning, Error }
-public enum GameNoticeTarget { None, Gifts, Challenge, Match, RaidReady, RaidBattle, RaidCapture, Connection, Login, Update, Trades, Friends, DenInvitation }
+public enum GameNoticeTarget { None, Gifts, Challenge, Match, RaidReady, RaidBattle, RaidCapture, Login, Update, Trades, Friends, DenInvitation }
 public sealed record GameNoticeAction(string Label, string Id);
 public sealed record GameNotice(string Key, string Title, string Content, GameNoticeKind Kind = GameNoticeKind.Info,
     GameNoticeTarget Target = GameNoticeTarget.None, string? Subject = null, string? ActionLabel = null, DateTimeOffset? ExpiresAt = null)
@@ -23,44 +23,58 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
     private string ownerScope = "";
     private long sessionScope = -1;
     private int previousUnread;
-    private bool wasConnected;
-    private DateTimeOffset? interruptedAt;
-    private int interruption;
     private NoticeInputs? previousInputs;
     private (string Id, string? SeenAt)[] giftInputs = [];
     private ChallengeInputs[] challengeInputs = [];
+    private string? giftVersion;
+    private List<DirectChallengeDto>? challengeSnapshot;
     private GameNoticeBatch? idleBatch;
     private TradingSnapshotDto? tradingInput;
     private FriendInboxDto? friendsInput;
     private DateTimeOffset observedAt;
+    private TimeSpan offset;
     private DateTimeOffset refreshAt = DateTimeOffset.MinValue;
 
     private readonly record struct ChallengeInputs(string Id, string From, string To, string Name, string Format, string Status, string ExpiresAt);
     private readonly record struct NoticeInputs(string Owner, long Session, int Unread, int Gifts, int Challenges,
         string? Match, string? MatchStatus, string? Opponent, string? Raid, string? RaidStatus, bool Host, int Players, bool Ready,
-        string? Species, string? Capture, DateTimeOffset? CaptureExpiry, ServerConnectionState Connection, string? Update);
+        string? Species, string? Capture, DateTimeOffset? CaptureExpiry, bool NeedsLogin, string? Update);
 
     private bool InputsChanged(string owner, long session, GiftInboxDto? gifts, PvpStatusDto? pvp, RaidRoomDto? raid,
-        ServerConnectionState connection, string? update)
+        bool needsLogin, string? update, bool stableChallenges, DateTimeOffset? captureDeadline)
     {
         var ready = true;
         if (raid is not null) foreach (var player in raid.Players) ready &= player.Ready;
         var current = new NoticeInputs(owner, session, gifts?.Unread ?? 0, gifts?.Entries.Count ?? 0, pvp?.Challenges.Count ?? 0,
             pvp?.Battle?.Id, pvp?.Battle?.Status, pvp?.Battle?.OpponentName, raid?.Id, raid?.Status, raid?.Host ?? false,
-            raid?.Players.Count ?? 0, ready, raid?.Den.Species, raid?.CaptureState, raid?.CaptureExpiresAt, connection, update);
+            raid?.Players.Count ?? 0, ready, raid?.Den.Species, raid?.CaptureState, captureDeadline, needsLogin, update);
         var changed = previousInputs != current;
-        if (giftInputs.Length < current.Gifts) giftInputs = new (string, string?)[current.Gifts];
-        for (var index = 0; index < current.Gifts; index++)
+        if (gifts?.Version is not { Length: > 0 } version)
         {
-            var gift = gifts!.Entries[index]; var value = (gift.Id, gift.SeenAt);
-            changed |= giftInputs[index] != value; giftInputs[index] = value;
+            changed |= giftVersion is not null;
+            giftVersion = null;
+            if (giftInputs.Length < current.Gifts) giftInputs = new (string, string?)[current.Gifts];
+            for (var index = 0; index < current.Gifts; index++)
+            {
+                var gift = gifts!.Entries[index]; var value = (gift.Id, gift.SeenAt);
+                changed |= giftInputs[index] != value; giftInputs[index] = value;
+            }
         }
-        if (challengeInputs.Length < current.Challenges) challengeInputs = new ChallengeInputs[current.Challenges];
-        for (var index = 0; index < current.Challenges; index++)
+        else
         {
-            var invite = pvp!.Challenges[index];
-            var value = new ChallengeInputs(invite.Id, invite.FromUserId, invite.ToUserId, invite.FromName, invite.FormatName, invite.Status, invite.ExpiresAt);
-            changed |= challengeInputs[index] != value; challengeInputs[index] = value;
+            changed |= giftVersion != version;
+            giftVersion = version;
+        }
+        if (!stableChallenges || !ReferenceEquals(challengeSnapshot, pvp?.Challenges))
+        {
+            challengeSnapshot = stableChallenges ? pvp?.Challenges : null;
+            if (challengeInputs.Length < current.Challenges) challengeInputs = new ChallengeInputs[current.Challenges];
+            for (var index = 0; index < current.Challenges; index++)
+            {
+                var invite = pvp!.Challenges[index];
+                var value = new ChallengeInputs(invite.Id, invite.FromUserId, invite.ToUserId, invite.FromName, invite.FormatName, invite.Status, invite.ExpiresAt);
+                changed |= challengeInputs[index] != value; challengeInputs[index] = value;
+            }
         }
         if (previousInputs is { } previous && (previous.Owner != owner || previous.Session != session))
         {
@@ -71,26 +85,35 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
         return changed;
     }
 
+    public static DateTimeOffset? CaptureDeadline(RaidRoomDto? room, DateTimeOffset observed)
+    {
+        if (room?.CaptureExpiresAt is not { } expiry) return null;
+        return observed == default || room.ServerTime == default ? expiry : observed + (expiry - room.ServerTime);
+    }
+
     public GameNoticeBatch Observe(string owner, long session, GiftInboxDto? gifts, PvpStatusDto? pvp, RaidRoomDto? raid,
-        ServerConnectionState connection, string? requiredUpdate = null, TradingSnapshotDto? trading = null, FriendInboxDto? friends = null)
+        ServerConnectionState connection, string? requiredUpdate = null, TradingSnapshotDto? trading = null, FriendInboxDto? friends = null, bool stableChallenges = false, DateTimeOffset raidObservedAt = default, TimeSpan serverOffset = default)
     {
         var now = clock.GetUtcNow();
-        var changed = InputsChanged(owner, session, gifts, pvp, raid, connection, requiredUpdate) || !ReferenceEquals(tradingInput, trading) || !ReferenceEquals(friendsInput, friends);
+        var captureDeadline = CaptureDeadline(raid, raidObservedAt);
+        var needsLogin = connection == ServerConnectionState.Unauthorized;
+        var changed = InputsChanged(owner, session, gifts, pvp, raid, needsLogin, requiredUpdate, stableChallenges, captureDeadline) || !ReferenceEquals(tradingInput, trading) || !ReferenceEquals(friendsInput, friends);
+        changed |= offset != serverOffset;
+        offset = serverOffset;
         tradingInput = trading;
         friendsInput = friends;
         if (!changed && idleBatch is not null && now >= observedAt && now < refreshAt) return idleBatch;
-        return Rebuild(owner, session, gifts, pvp, raid, connection, requiredUpdate, trading, friends, now);
+        return Rebuild(owner, session, gifts, pvp, raid, needsLogin, requiredUpdate, trading, friends, now, captureDeadline);
     }
 
     private GameNoticeBatch Rebuild(string owner, long session, GiftInboxDto? gifts, PvpStatusDto? pvp, RaidRoomDto? raid,
-        ServerConnectionState connection, string? requiredUpdate, TradingSnapshotDto? trading, FriendInboxDto? friends, DateTimeOffset now)
+        bool needsLogin, string? requiredUpdate, TradingSnapshotDto? trading, FriendInboxDto? friends, DateTimeOffset now, DateTimeOffset? captureDeadline)
     {
         observedAt = now; refreshAt = DateTimeOffset.MaxValue;
         var reset = ownerScope != owner || sessionScope != session;
         if (reset)
         {
             ownerScope = owner; sessionScope = session; seen.Clear(); history.Clear(); previousUnread = 0;
-            wasConnected = false; interruptedAt = null; interruption = 0;
         }
         var notices = new List<GameNotice>();
         var active = new HashSet<string>(StringComparer.Ordinal);
@@ -110,12 +133,12 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
         {
             if (friends is not null)
             {
-                var requests = friends.Incoming.Where(entry => entry.RequestId is not null && entry.ExpiresAt > now).ToArray();
+                var requests = friends.Incoming.Where(entry => entry.RequestId is not null && entry.ExpiresAt > now + offset).ToArray();
                 var fresh = new List<FriendEntryDto>();
                 foreach (var request in requests)
                 {
                     active.Add("friend:" + request.RequestId);
-                    if (request.ExpiresAt < refreshAt) refreshAt = request.ExpiresAt.Value;
+                    if (request.ExpiresAt - offset is { } deadline && deadline < refreshAt) refreshAt = deadline;
                     if (Remember("friend:" + request.RequestId)) fresh.Add(request);
                 }
                 if (requests.Length > 1) active.Add("friend-requests");
@@ -123,22 +146,23 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
                 {
                     var request = fresh[0];
                     notices.Add(new("friend:" + request.RequestId, "Friend request", $"{request.Name} wants to add you.",
-                        Target: GameNoticeTarget.Friends, Subject: request.RequestId, ActionLabel: "Review", ExpiresAt: request.ExpiresAt)
+                        Target: GameNoticeTarget.Friends, Subject: request.RequestId, ActionLabel: "Review", ExpiresAt: request.ExpiresAt - offset)
                         { Actions = [new("Accept", "accept"), new("Decline", "decline")] });
                 }
                 else if (fresh.Count > 1)
                     notices.Add(new("friend-requests", "Friend requests", $"{friends.IncomingCount:N0} pending requests. Review them in Friends.",
                         Target: GameNoticeTarget.Friends, ActionLabel: "Review requests"));
-                foreach (var invite in friends.Dens.Where(entry => entry.RequestId is not null && entry.ExpiresAt > now))
+                foreach (var invite in friends.Dens.Where(entry => entry.RequestId is not null && entry.ExpiresAt > now + offset))
                 {
-                    if (invite.ExpiresAt < refreshAt) refreshAt = invite.ExpiresAt.Value;
+                    if (invite.ExpiresAt - offset is { } deadline && deadline < refreshAt) refreshAt = deadline;
                     Add(new("friend-den:" + invite.RequestId, "Den invitation", $"{invite.Name} invited you to a {invite.Stars}-star {invite.DenSpecies} den.",
-                        Target: GameNoticeTarget.DenInvitation, Subject: invite.RequestId, ActionLabel: "Review den", ExpiresAt: invite.ExpiresAt)
+                        Target: GameNoticeTarget.DenInvitation, Subject: invite.RequestId, ActionLabel: "Review den", ExpiresAt: invite.ExpiresAt - offset)
                         { Actions = [new("Decline", "decline")] });
                 }
             }
-            if (trading?.Active is { } trade && DateTimeOffset.TryParse(trade.ExpiresAt, out var tradeExpiry) && tradeExpiry > now)
+            if (trading?.Active is { } trade && DateTimeOffset.TryParse(trade.ExpiresAt, out var tradeExpiry) && tradeExpiry > now + offset)
             {
+                tradeExpiry -= offset;
                 if (tradeExpiry < refreshAt) refreshAt = tradeExpiry;
                 if (!trade.YouAreSender && trade.YourPokemon is null || trade.TheyConfirmed && !trade.YouConfirmed)
                     Add(new("trade:" + trade.Id, trade.YourPokemon is null ? "Trade invitation" : "Trade ready for review",
@@ -176,8 +200,9 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
             previousUnread = gifts?.Unread ?? 0;
             foreach (var invite in pvp?.Challenges ?? [])
                 if (invite.ToUserId == owner && invite.FromUserId != owner && invite.Status == "pending"
-                    && DateTimeOffset.TryParse(invite.ExpiresAt, out var expiry) && expiry > now)
+                    && DateTimeOffset.TryParse(invite.ExpiresAt, out var expiry) && expiry > now + offset)
                 {
+                    expiry -= offset;
                     if (expiry < refreshAt) refreshAt = expiry;
                     Add(new("challenge:" + invite.Id, "Friendly challenge", $"{invite.FromName} challenges you to {invite.FormatName}.",
                         Target: GameNoticeTarget.Challenge, Subject: invite.Id, ActionLabel: "Review challenge", ExpiresAt: expiry));
@@ -193,25 +218,15 @@ public sealed class GameNotificationFeed(TimeProvider? time = null)
                 if (raid.Status == "active")
                     Add(new("raid-battle:" + raid.Id, "Raid started", $"The raid against {raid.Den.Species} has started.",
                         Target: GameNoticeTarget.RaidBattle, Subject: raid.Id, ActionLabel: "Open raid"));
-                if (raid.CaptureState == "pending" && raid.CaptureExpiresAt is { } captureExpiry && captureExpiry > now)
+                if (raid.CaptureState == "pending" && captureDeadline is { } captureExpiry && captureExpiry > now)
                 {
                     if (captureExpiry < refreshAt) refreshAt = captureExpiry;
                     Add(new("raid-capture:" + raid.Id, "Raid capture available", $"Use one owned Poké Ball to catch {raid.Den.Species}. The catch is guaranteed.",
-                        GameNoticeKind.Success, GameNoticeTarget.RaidCapture, raid.Id, "Open capture", raid.CaptureExpiresAt));
+                        GameNoticeKind.Success, GameNoticeTarget.RaidCapture, raid.Id, "Open capture", captureExpiry));
                 }
             }
         }
-        if (connection == ServerConnectionState.Connected) { wasConnected = true; interruptedAt = null; }
-        else if (connection is ServerConnectionState.Reconnecting or ServerConnectionState.Syncing && wasConnected)
-        {
-            if (interruptedAt is null) { interruptedAt = now; interruption++; }
-            if (now - interruptedAt >= TimeSpan.FromSeconds(30))
-                Add(new("connection", "Connection interrupted", "Reconnecting to Magitek Monsters. Your progress stays on the server.",
-                    GameNoticeKind.Warning, GameNoticeTarget.Connection, ActionLabel: "Open plugin"), "connection:" + interruption);
-            else if (interruptedAt.Value.AddSeconds(30) < refreshAt) refreshAt = interruptedAt.Value.AddSeconds(30);
-        }
-        else interruptedAt = null;
-        if (connection == ServerConnectionState.Unauthorized)
+        if (needsLogin)
             Add(new("login", "Sign in again", "Your Magitek Monsters session has ended. Sign in with XIVAuth to reconnect.",
                 GameNoticeKind.Warning, GameNoticeTarget.Login, ActionLabel: "Open sign-in"));
         if (!string.IsNullOrWhiteSpace(requiredUpdate))

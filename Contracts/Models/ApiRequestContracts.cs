@@ -32,9 +32,11 @@ public static class ApiRequestContracts
         new("PUT", "/api/trainer/card", typeof(TrainerCardSaveRequest)), Post<EmptyRequest>("/api/gifts/{receiptId}/seen", true),
         Post<EmptyRequest>("/api/gifts/{receiptId}/claim"),
         new("PUT", "/api/trainer/vanity", typeof(TrainerVanityRequest)),
+        Post<EmptyRequest>("/api/trainer/discord/start"), Post<DiscordLinkRequest>("/api/trainer/discord"),
         Post<SpeciesRequest>("/api/trainer/starter"), Post<EmptyRequest>("/api/trainer/rest"), Post<PrizePurchaseRequest>("/api/prize-exchange/redeem"),
         Post<ShopPurchaseRequest>("/api/shop/buy"), Post<CollectionRewardRequest>("/api/collection-exchange/redeem"),
         Post<RewardPurchaseRequest>("/api/frontier/redeem"), Post<LegendaryPermitRequest>("/api/legendary/redeem"),
+        Post<WildSearchRequest>("/api/encounters/walk"), Post<WildOfferRequest>("/api/encounters/respond"),
         Post<WildSearchRequest>("/api/encounters/search"), Post<ParadoxEncounterRequest>("/api/frontier/paradox/encounter"),
         Post<EventEncounterRequest>("/api/recurring-events/encounter"), Post<WildBattleRequest>("/api/battles/wild"),
         Post<BattleChoiceRequest>("/api/battles/{battleId}/choose"), Post<TrainerBattleRequest>("/api/battles/pve"),
@@ -55,7 +57,7 @@ public static class ApiRequestContracts
         Post<BattleChoiceRequest>("/api/pvp/battles/{battleId}/choose"), Post<EmptyRequest>("/api/pvp/battles/{battleId}/forfeit", true),
         Post<RaidCreateRequest>("/api/raids/create"), Post<RaidJoinRequest>("/api/raids/join"), Post<RaidReadyRequest>("/api/raids/{roomId}/ready"),
         Post<EmptyRequest>("/api/raids/{roomId}/start"), Post<RaidChooseRequest>("/api/raids/{roomId}/choose"), Post<RaidCatchRequest>("/api/raids/{roomId}/catch"),
-        Post<RequestReceipt>("/api/raids/{roomId}/skip"), Post<ConfirmationRequest>("/api/raids/{roomId}/leave"), Post<EmptyRequest>("/api/auth/logout", true),
+        Post<RequestReceipt>("/api/raids/{roomId}/skip"), Post<RaidLeaveRequest>("/api/raids/{roomId}/leave"), Post<EmptyRequest>("/api/auth/logout", true),
     };
     private static ApiRequestContract Post<T>(string path, bool allowEmpty = false) where T : IClientRequest => new("POST", path, typeof(T), allowEmpty);
     public static ApiRequestContract? Find(string method, string path)

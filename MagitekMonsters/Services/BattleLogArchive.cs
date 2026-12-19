@@ -12,8 +12,6 @@ public sealed class BattleLogArchive
 {
     public const int DefaultRetentionDays = 7;
     private const int CopyLineLimit = 20_000;
-    private const int SharingViolation = 32;
-    private const int LockViolation = 33;
     private const string DateFormat = "yyyy-MM-dd";
     private const string Gap = "[Some battle events were skipped between updates.]";
     private static readonly HashSet<string> OmittedEvents = new(StringComparer.Ordinal)
@@ -26,8 +24,20 @@ public sealed class BattleLogArchive
     private readonly TimeProvider clock;
     private DateOnly rotationDay;
     private volatile string? lastLogPath;
-    private string? lastWrittenPath;
-    private (string Source, string Id, DateTimeOffset ObservedAt) lastWrittenBattle;
+    private readonly Dictionary<string, (string Source, string Id, DateTimeOffset ObservedAt)> lastWrittenBattles = new();
+    private sealed record AppendBatch(string Path, string Header,
+        (string Source, string Id, DateTimeOffset ObservedAt) Key, StringBuilder Text);
+    private const int PendingCharacterLimit = 4 * 1024 * 1024;
+    private const int PendingBatchLimit = 256;
+    private readonly LinkedList<AppendBatch> pendingWrites = new();
+    private readonly Dictionary<string, long> retryByPath = new();
+    private int pendingCharacters;
+    private volatile bool writeBlocked;
+    private volatile bool writeLost;
+    private long retryAt;
+    private long retentionRetryAt;
+    private readonly object appendGate = new();
+    private AppendBatch? tail;
 
     public BattleLogArchive(string directory, Action<Exception> reportError, TimeProvider? clock = null, int retentionDays = DefaultRetentionDays)
     {
@@ -40,7 +50,7 @@ public sealed class BattleLogArchive
         PendingSave = Task.Run(() =>
         {
             ImportLegacyLogs(directory, cutoff);
-            CleanSavedLogs(cutoff);
+            CleanRetention(cutoff);
         });
     }
 
@@ -48,11 +58,39 @@ public sealed class BattleLogArchive
     public string? LastLogPath => lastLogPath;
     public Task PendingSave { get; private set; }
     public int RetentionDays { get; private set; }
+    public string? WriteStatus => writeLost ? "Some battle log lines could not be saved."
+        : writeBlocked ? "Could not write battle logs. Retrying..." : null;
     private DateOnly Today => DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
+
+    public bool Flush(TimeSpan timeout)
+    {
+        Task pending;
+        lock (appendGate)
+        {
+            if (timeout != TimeSpan.Zero && (!PendingSave.IsCompleted || writeBlocked))
+                PendingSave = PendingSave.ContinueWith(_ => DrainWrites(ignoreBackoff: true), TaskScheduler.Default);
+            pending = PendingSave;
+        }
+        try { return pending.Wait(timeout) && !writeBlocked; }
+        catch (AggregateException exception) { reportError(exception.GetBaseException()); return false; }
+    }
 
     public void Reset() => transcripts.Clear();
 
-    public void Maintain() => Maintain(Today);
+    public void Maintain()
+    {
+        Maintain(Today);
+        var now = clock.GetUtcNow().UtcTicks;
+        var cleanupDue = System.Threading.Interlocked.Read(ref retentionRetryAt);
+        var writeDue = writeBlocked && now >= System.Threading.Interlocked.Read(ref retryAt);
+        if (!writeDue && (cleanupDue == 0 || now < cleanupDue)) return;
+        lock (appendGate)
+        {
+            if (!PendingSave.IsCompleted) return;
+            if (writeDue) PendingSave = PendingSave.ContinueWith(_ => DrainWrites(), TaskScheduler.Default);
+            if (cleanupDue != 0 && now >= cleanupDue) QueueCleanup(rotationDay);
+        }
+    }
 
     private void Maintain(DateOnly today)
     {
@@ -96,43 +134,110 @@ public sealed class BattleLogArchive
         Maintain(today);
         transcript.DaysWritten.Add(today);
         var path = DailyLogPath(today);
-        var header = transcript.FormatHeader();
         var battleKey = (source, id, transcript.ObservedAt);
-        PendingSave = PendingSave.ContinueWith(_ => AppendLog(path, header, append, battleKey), TaskScheduler.Default).Unwrap();
+        lock (appendGate)
+        {
+            if (tail is { } queued && queued.Key == battleKey && queued.Path == path && queued.Text.Length < 512 * 1024)
+            {
+                queued.Text.Append(append);
+                return;
+            }
+            var batch = tail = new AppendBatch(path, transcript.FormatHeader(), battleKey, new StringBuilder(append));
+            PendingSave = PendingSave.ContinueWith(_ => QueueWrite(batch), TaskScheduler.Default);
+        }
     }
 
-    private async Task AppendLog(string path, string header, string append, (string Source, string Id, DateTimeOffset ObservedAt) battleKey)
+    private void QueueWrite(AppendBatch batch)
+    {
+        if (!retryByPath.ContainsKey(batch.Path) && AppendLog(batch)) return;
+        Seal(batch);
+        pendingWrites.AddLast(batch);
+        pendingCharacters += batch.Text.Length;
+        while (pendingWrites.Count > PendingBatchLimit || pendingCharacters > PendingCharacterLimit)
+        {
+            RemovePending(pendingWrites.First!);
+            writeLost = true;
+        }
+        DrainWrites();
+    }
+
+    private void DrainWrites(bool ignoreBackoff = false)
+    {
+        if (ignoreBackoff)
+            foreach (var path in retryByPath.Keys.ToArray()) retryByPath[path] = 0;
+        var now = clock.GetUtcNow().UtcTicks;
+        for (var node = pendingWrites.First; node is not null;)
+        {
+            var next = node.Next;
+            var path = node.Value.Path;
+            if ((!retryByPath.TryGetValue(path, out var due) || now >= due) && AppendLog(node.Value))
+            {
+                RemovePending(node);
+                retryByPath.Remove(path);
+            }
+            node = next;
+        }
+        UpdateWriteStatus();
+    }
+
+    private void RemovePending(LinkedListNode<AppendBatch> node)
+    {
+        pendingCharacters -= node.Value.Text.Length;
+        pendingWrites.Remove(node);
+    }
+
+    private void UpdateWriteStatus()
+    {
+        foreach (var path in retryByPath.Keys.ToArray())
+            if (!pendingWrites.Any(batch => batch.Path == path)) retryByPath.Remove(path);
+        System.Threading.Interlocked.Exchange(ref retryAt, retryByPath.Count == 0 ? 0 : retryByPath.Values.Min());
+        writeBlocked = pendingWrites.Count > 0;
+    }
+
+    private void Seal(AppendBatch batch)
+    {
+        lock (appendGate)
+            if (ReferenceEquals(tail, batch)) tail = null;
+    }
+
+    private bool AppendLog(AppendBatch batch)
     {
         try
         {
-            using (var file = await OpenLog(path).ConfigureAwait(false))
-            using (var writer = new StreamWriter(file))
+            Directory.CreateDirectory(LogDirectory);
+            using var file = new FileStream(batch.Path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, bufferSize: 1);
+            Seal(batch);
+            var length = file.Length;
+            var header = lastWrittenBattles.GetValueOrDefault(batch.Path) != batch.Key || length == 0
+                ? (length == 0 ? "" : Environment.NewLine) + batch.Header : "";
+            var bytes = Encoding.UTF8.GetBytes(header + batch.Text);
+            try
             {
-                if (path != lastWrittenPath || battleKey != lastWrittenBattle || file.Length == 0)
-                {
-                    if (file.Length > 0) writer.WriteLine();
-                    writer.Write(header);
-                }
-                writer.Write(append);
+                file.Position = length;
+                file.Write(bytes);
+                file.Flush();
             }
-            lastWrittenPath = lastLogPath = path;
-            lastWrittenBattle = battleKey;
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                try { file.SetLength(length); }
+                catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
+                {
+                    writeLost = true;
+                    reportError(rollback);
+                    return true;
+                }
+                throw;
+            }
+            if (string.CompareOrdinal(batch.Path, lastLogPath) >= 0) lastLogPath = batch.Path;
+            lastWrittenBattles[batch.Path] = batch.Key;
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            reportError(exception);
-        }
-    }
-
-    private async Task<FileStream> OpenLog(string path)
-    {
-        for (var delay = 250; ; delay *= 2)
-        {
-            try { return File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read); }
-            catch (IOException exception) when (delay <= 8000 && (exception.HResult & 0xffff) is SharingViolation or LockViolation)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(delay), clock).ConfigureAwait(false);
-            }
+            Seal(batch);
+            if (!retryByPath.ContainsKey(batch.Path)) reportError(exception);
+            retryByPath[batch.Path] = clock.GetUtcNow().AddSeconds(2).UtcTicks;
+            return false;
         }
     }
 
@@ -147,9 +252,35 @@ public sealed class BattleLogArchive
     private Task<int?> QueueCleanup(DateOnly today, HashSet<DateOnly>? preserve = null)
     {
         var cutoff = OldestDay(today);
-        var cleanup = PendingSave.ContinueWith(_ => CleanSavedLogs(cutoff, preserve), TaskScheduler.Default);
-        PendingSave = cleanup;
-        return cleanup;
+        lock (appendGate)
+        {
+            tail = null;
+            var cleanup = PendingSave.ContinueWith(_ =>
+            {
+                bool Remove(string path) => TryGetLogDay(Path.GetFileName(path), out var day)
+                    && (preserve is not null ? !preserve.Contains(day) : day < cutoff);
+                for (var node = pendingWrites.First; node is not null;)
+                {
+                    var next = node.Next;
+                    if (Remove(node.Value.Path)) RemovePending(node);
+                    node = next;
+                }
+                foreach (var path in lastWrittenBattles.Keys.Where(Remove).ToArray())
+                    lastWrittenBattles.Remove(path);
+                UpdateWriteStatus();
+                return preserve is null ? CleanRetention(cutoff) : CleanSavedLogs(cutoff, preserve);
+            }, TaskScheduler.Default);
+            PendingSave = cleanup;
+            return cleanup;
+        }
+    }
+
+    private int? CleanRetention(DateOnly cutoff)
+    {
+        var removed = CleanSavedLogs(cutoff);
+        System.Threading.Interlocked.Exchange(ref retentionRetryAt,
+            removed is null ? clock.GetUtcNow().AddMinutes(1).UtcTicks : 0);
+        return removed;
     }
 
     private int? CleanSavedLogs(DateOnly cutoff, HashSet<DateOnly>? preserve = null)
@@ -186,32 +317,53 @@ public sealed class BattleLogArchive
             var previous = new FileInfo(Path.Combine(directory, "last-battle.txt"));
             var files = new DirectoryInfo(LogDirectory).EnumerateFiles("battle-*.txt").Where(file => IsLegacyLog(file.Name));
             if (previous.Exists) files = files.Append(previous);
-            foreach (var file in files.OrderBy(file => file.LastWriteTimeUtc))
-                TryFileOperation(() => ImportLegacyLog(file, cutoff));
+            foreach (var group in files.OrderBy(file => file.LastWriteTimeUtc)
+                         .GroupBy(file => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(file.LastWriteTimeUtc, clock.LocalTimeZone))))
+                TryFileOperation(() => ImportLegacyDay(group, cutoff));
         });
     }
 
-    private void ImportLegacyLog(FileInfo file, DateOnly cutoff)
+    private void ImportLegacyDay(IGrouping<DateOnly, FileInfo> files, DateOnly cutoff)
     {
-        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(file.LastWriteTimeUtc, clock.LocalTimeZone));
-        if (day >= cutoff)
+        if (files.Key < cutoff)
         {
-            var destination = DailyLogPath(day);
-            var marker = $"[Imported {file.Name}]{Environment.NewLine}";
-            var existing = File.Exists(destination) ? File.ReadAllText(destination) : "";
-            if (!existing.Contains(marker, StringComparison.Ordinal))
-            {
-                var temporary = destination + ".import";
-                try
-                {
-                    var separator = existing.Length > 0 ? Environment.NewLine : "";
-                    File.WriteAllText(temporary, existing + separator + marker + File.ReadAllText(file.FullName));
-                    File.Move(temporary, destination, overwrite: true);
-                }
-                finally { File.Delete(temporary); }
-            }
+            foreach (var file in files) TryFileOperation(file.Delete);
+            return;
         }
-        file.Delete();
+        var destination = DailyLogPath(files.Key);
+        var temporary = destination + ".import";
+        var exists = File.Exists(destination);
+        var markers = exists
+            ? File.ReadLines(destination).Where(line => line.StartsWith("[Imported ", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal)
+            : null;
+        var pending = new List<FileInfo>();
+        foreach (var file in files)
+        {
+            if (markers?.Contains($"[Imported {file.Name}]") == true) TryFileOperation(file.Delete);
+            else pending.Add(file);
+        }
+        if (pending.Count == 0) return;
+        var imported = new List<FileInfo>();
+        try
+        {
+            if (exists) File.Copy(destination, temporary, overwrite: true);
+            using (var writer = new StreamWriter(temporary, append: exists))
+            {
+                foreach (var file in pending)
+                {
+                    string text = "";
+                    if (!TryFileOperation(() => text = File.ReadAllText(file.FullName))) continue;
+                    if (exists || imported.Count > 0) writer.WriteLine();
+                    writer.WriteLine($"[Imported {file.Name}]");
+                    writer.Write(text);
+                    imported.Add(file);
+                }
+            }
+            if (imported.Count == 0) return;
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+        foreach (var file in imported) TryFileOperation(file.Delete);
     }
 
     private DateOnly OldestDay(DateOnly today) => DateOnly.FromDayNumber(Math.Max(0, today.DayNumber - (RetentionDays - 1)));

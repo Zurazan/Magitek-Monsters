@@ -88,7 +88,7 @@ public sealed partial class MainWindow
         {
             shopRefreshRequested = true;
             shopRetryAfter = DateTimeOffset.UtcNow.AddSeconds(10);
-        }, sharedBackoff: false, deferLiveUpdates: false);
+        }, until => ExtendRetry(ref shopRetryAfter, until), deferLiveUpdates: false);
     }
 
     private bool ApplyShopCatalog(ShopCatalogDto catalog)
@@ -98,6 +98,7 @@ public sealed partial class MainWindow
             shop = catalog.Items;
             itemCatalog = catalog.InventoryItems.Count > 0 ? catalog.InventoryItems : shop;
             trainingItems = catalog.TrainingItems.Count > 0 ? catalog.TrainingItems : shop.Where(item => item.TrainingEffect is not null).ToList();
+            shopRefreshRequested = false;
             nextShopRefreshAt = DateTimeOffset.UtcNow.AddSeconds(30);
             shopRetryAfter = DateTimeOffset.MinValue;
             if (pendingPurchase is { } purchase)

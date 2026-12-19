@@ -22,7 +22,7 @@ public sealed partial class MainWindow
             {
                 ImGui.PushID($"{option.TargetSpecies}:{option.TargetAbility}");
                 ImGui.TableNextRow(); ImGui.TableNextColumn();
-                DrawPokemonIcon(option.TargetSpecies, pokemon.Shiny, new Vector2(40, 40));
+                DrawPokemonImage(option.TargetSpecies, pokemon.Shiny, new Vector2(40, 40), pokemon.Gender);
                 ImGui.SameLine(); ImGui.BeginGroup();
                 ImGui.TextColored(option.Current ? PokemonGreen : PokemonBlue, option.TargetSpecies);
                 if (option.TargetAbility.Length > 0) ImGui.TextColored(PokemonOrange, option.TargetAbility);

@@ -82,6 +82,7 @@ public sealed partial class MainWindow
     private string CenterRestriction()
     {
         if (healingParty) return "Healing your party...";
+        if (battleRecoveryId is not null) return "Checking battle status before healing.";
         if (LeagueBusy) return "Finish or end your League run before visiting the Center.";
         if (FrontierBusy) return "Finish or end your Frontier run before visiting the Center.";
         if (trainer?.ActiveEncounter is not null) return "Finish or flee your wild encounter before healing.";

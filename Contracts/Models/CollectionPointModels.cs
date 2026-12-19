@@ -28,6 +28,7 @@ public sealed class CollectionObjectiveDto
 public sealed class CollectionRewardCatalogDto
 {
     public List<CollectionRewardDto> Rewards { get; set; } = [];
+    public List<ResearchHabitat> Habitats { get; set; } = [];
 }
 
 public sealed class CollectionRewardDto

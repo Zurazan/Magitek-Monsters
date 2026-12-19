@@ -51,7 +51,7 @@ public sealed partial class MainWindow
             ImGui.BeginChild($"PokedexForm-{form}", new Vector2(0, height), true,
                 ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
             ImGui.PopStyleColor();
-            if (caught) DrawPokemonIcon(form, false, new Vector2(36 * scale));
+            if (caught) DrawPokemonImage(form, false, new Vector2(36 * scale));
             else
             {
                 ImGui.Dummy(new Vector2(36 * scale));

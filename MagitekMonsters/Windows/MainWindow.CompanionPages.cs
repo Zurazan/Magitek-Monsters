@@ -35,7 +35,7 @@ public sealed partial class MainWindow
         if (DrawCompanionSegment("Caught", pokedexCaughtOnly, filterWidth)) { pokedexCaughtOnly = true; pokedexPage = 0; }
         ImGui.Spacing();
         var directory = GetDexDirectory();
-        var source = directory.Source; var entries = directory.Entries;
+        var entries = directory.Entries;
         bool Registered(PokedexEntryDto entry) => directory.Registered(entry);
         var layout = CompanionLayout.Selection(ImGui.GetContentRegionAvail().X, ImGui.GetContentRegionAvail().Y, scale);
         var columns = Math.Clamp((int)(layout.ListWidth / (132 * scale)), 2, 6);
@@ -43,7 +43,8 @@ public sealed partial class MainWindow
         var pageSize = columns * rows;
         ImGui.BeginChild("CompanionDexGrid", new Vector2(layout.ListWidth, layout.SideBySide ? layout.Height : 410 * scale), false);
         DrawPager("Pokedex", ref pokedexPage, entries.Count, pageSize);
-        if (entries.Count == 0) ImGui.TextWrapped("No entries match your search.");
+        var loadingGuide = pokedexRefreshRequested && pokedexBasis is null;
+        if (entries.Count == 0) ImGui.TextWrapped(loadingGuide ? "Loading Pokédex..." : "No entries match your search.");
         else if (ImGui.BeginTable("PokedexGrid", columns, ImGuiTableFlags.SizingStretchSame))
         {
             foreach (var entry in entries.Skip(pokedexPage * pageSize).Take(pageSize))
@@ -60,7 +61,8 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 12) * scale);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, CompanionSurface);
         ImGui.BeginChild("CompanionDexInspector", new Vector2(layout.DetailWidth, layout.SideBySide ? layout.Height : 340 * scale), false);
-        var selected = source.FirstOrDefault(entry => Registered(entry) && entry.Species.Equals(selectedPokedexSpecies, StringComparison.OrdinalIgnoreCase));
+        var selected = selectedPokedexSpecies is not null && directory.BySpecies.TryGetValue(selectedPokedexSpecies, out var found)
+            && Registered(found) ? found : null;
         if (selected is null)
         {
             ImGui.Text("Select a registered Pokémon");
@@ -70,17 +72,17 @@ public sealed partial class MainWindow
         {
             var size = 112 * scale;
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (ImGui.GetContentRegionAvail().X - size) / 2));
-            DrawPokemonIcon(selected.Species, false, new Vector2(size));
+            DrawPokemonImage(selected.Species, false, new Vector2(size));
             DrawCenteredCompanionText(selected.Species, ImGui.GetStyle().Colors[(int)ImGuiCol.Text]);
-            DrawCenteredCompanionText($"#{selected.DexNumber:0000} / Registered", CompanionMuted);
+            DrawCenteredCompanionText(selected.DexNumber > 0 ? $"#{selected.DexNumber:0000} / Registered" : "Registered", CompanionMuted);
             DrawWishlistPin("species", selected.Species);
-            var owned = trainer!.Party.Concat(trainer.Storage).FirstOrDefault(entry => entry.Species.Equals(selected.Species, StringComparison.OrdinalIgnoreCase) && entry.Form.Length == 0);
-            if (owned is not null) DrawStarterTypeBadges(owned.Types.ToArray(), 64 * scale, scale);
+            if (SpeciesDisplayCatalog.Get(selected.Species) is { } species) DrawTypeBadges(species.Types);
             if (ImGui.BeginTabBar("CompanionDexDetails"))
             {
                 if (ImGui.BeginTabItem("How to obtain"))
                 {
-                    foreach (var method in selected.Methods) { ImGui.TextWrapped(method); ImGui.Spacing(); }
+                    if (loadingGuide) ImGui.TextWrapped("Loading acquisition details...");
+                    else DrawPokedexAcquisition(selected);
                     if (selected.WildLocations.Count > 0)
                     {
                         ImGui.TextColored(CompanionAccent, "Surveyed territories");

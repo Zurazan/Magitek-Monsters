@@ -9,15 +9,21 @@ public sealed partial class MainWindow
 {
     private List<PokemonDto>? selectionStorage;
     private List<PokemonDto>? selectionFilter;
-    private HashSet<string>? selectionIds;
+    private int selectionCount;
     private HashSet<string>? selectionVisibleIds;
     private List<PokemonDto>? selectedStorage;
     private int selectedStorageHidden;
 
+    private HashSet<string> EditStorageSelection()
+    {
+        selectedStorage = null;
+        return storageSelection;
+    }
+
     private (List<PokemonDto> Selected, int Hidden) GetStorageSelection(List<PokemonDto> filtered)
     {
         if (selectedStorage is not null && ReferenceEquals(selectionStorage, trainer!.Storage)
-            && ReferenceEquals(selectionFilter, filtered) && selectionIds!.SetEquals(storageSelection))
+            && ReferenceEquals(selectionFilter, filtered) && selectionCount == storageSelection.Count)
             return (selectedStorage, selectedStorageHidden);
 
         if (!ReferenceEquals(selectionFilter, filtered))
@@ -26,7 +32,7 @@ public sealed partial class MainWindow
             selectionVisibleIds = null;
         }
         selectionStorage = trainer!.Storage;
-        selectionIds ??= []; selectionIds.Clear(); selectionIds.UnionWith(storageSelection);
+        selectionCount = storageSelection.Count;
         selectedStorage = StorageBrowser.Selected(storageSelection, storageInventory!.Find);
         selectedStorageHidden = 0;
         if (selectedStorage.Count > 0)
@@ -40,7 +46,7 @@ public sealed partial class MainWindow
     private void ResetStorageSelectionCache()
     {
         selectionStorage = selectionFilter = selectedStorage = null;
-        selectionIds = selectionVisibleIds = null;
+        selectionVisibleIds = null;
         selectedStorageHidden = 0;
     }
 }

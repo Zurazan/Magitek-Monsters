@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private readonly record struct CatalogTile(string Name, string Description, string? ItemId, string? Species,
         string Price, string Status, Vector4 StatusColor, bool WideArtwork = false);
 
-    private sealed class ShopCatalogBrowser<T>(Func<T, string> key, Action<CatalogTile, Vector2> drawArtwork) where T : class
+    private sealed class ShopCatalogBrowser<T>(Func<T, string> key, Action<CatalogTile, Vector2, bool> drawArtwork) where T : class
     {
         public string Search = string.Empty;
         public string Category = string.Empty;
@@ -174,7 +174,7 @@ public sealed partial class MainWindow
             ImGui.SetCursorScreenPos(artworkOrigin);
             var artSize = tile.WideArtwork ? new Vector2(contentWidth, Math.Clamp(titleY - artworkOrigin.Y - 4 * scale, 1, 48 * scale))
                 : new Vector2(38 * scale);
-            drawArtwork(tile, artSize);
+            drawArtwork(tile, artSize, false);
             ImGui.SetCursorScreenPos(new Vector2(min.X + pad, titleY));
             DrawClippedText(tile.Name, contentWidth, new Vector4(0.91f, 0.92f, 0.95f, 1));
             ImGui.SetCursorScreenPos(new Vector2(min.X + pad, max.Y - pad - line * (inline ? 1 : 2)));
@@ -214,7 +214,7 @@ public sealed partial class MainWindow
                 var art = Math.Min(72 * scale, Math.Max(40 * scale, infoHeight * 0.28f));
                 var artWidth = ImGui.GetContentRegionAvail().X;
                 if (!tile.WideArtwork) ImGui.SetCursorPosX(ImGui.GetCursorPosX() + Math.Max(0, (artWidth - art) / 2));
-                drawArtwork(tile, tile.WideArtwork ? new Vector2(artWidth, Math.Min(58 * scale, art)) : new Vector2(art));
+                drawArtwork(tile, tile.WideArtwork ? new Vector2(artWidth, Math.Min(58 * scale, art)) : new Vector2(art), true);
                 DrawGoalText(tile.Name, CompanionAccent);
                 details(selected);
                 ImGui.EndChild();
@@ -228,14 +228,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private void DrawCatalogArtwork(CatalogTile tile, Vector2 size)
+    private void DrawCatalogArtwork(CatalogTile tile, Vector2 size, bool preview)
     {
         if (DrawBoxSkinSwatch(tile.ItemId, size) || DrawCosmeticSwatch(tile.ItemId, size)) return;
-        if (tile.Species is { Length: > 0 } species)
-        {
-            DrawPokemonIconAt(species, false, ImGui.GetCursorScreenPos(), size);
-            ImGui.Dummy(size);
-        }
-        else DrawItemImage(tile.ItemId ?? string.Empty, size);
+        if (tile.Species is not { Length: > 0 } species) DrawItemImage(tile.ItemId ?? string.Empty, size);
+        else if (preview) DrawPokemonImage(species, false, size);
+        else DrawPokemonIcon(species, false, size);
     }
 }

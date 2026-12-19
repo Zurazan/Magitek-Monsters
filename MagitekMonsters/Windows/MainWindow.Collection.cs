@@ -26,6 +26,7 @@ public sealed partial class MainWindow
     private string? CollectionEditRestriction => EditRestriction();
     private string? EditRestriction(bool allowWildRelease = false)
     {
+        if (battleRecoveryId is not null) return "Checking battle status before you can edit Pokémon.";
         if ((battle?.Status == "active" && (!allowWildRelease || battle.Kind != "wild"))
             || trainer?.ActiveTrainerBattle?.Status == "active" || pvpStatus?.Battle?.Status == "active")
             return "Finish the active battle to evolve Pokémon or change moves.";
@@ -57,7 +58,7 @@ public sealed partial class MainWindow
         ImGui.Spacing();
     }
 
-    private bool HasOutgoingInvitation => pvpStatus?.Challenges.Any(entry => entry.FromUserId == trainer?.User.Id) == true;
+    private bool HasOutgoingInvitation => PendingOnlineInvitation(outgoing: true) is not null;
     private string BoxLabel(int number) => BoxLabel(trainer, number);
 
     private static string BoxLabel(TrainerSnapshotDto? owner, int number) => owner?.Collection.BoxNames.TryGetValue(number.ToString(), out var name) == true
@@ -95,23 +96,58 @@ public sealed partial class MainWindow
     private string friendlyFormatId = "gen9nationaldex";
     private string[] FriendlyTeam() => SelectedOnlinePokemon(friendlyTeamIds).Select(pokemon => pokemon.Id).ToArray();
 
-    private async Task LoadBattleHelp()
+    private void BackgroundBattleHelp() => RunBackground(async token =>
     {
-        if (battleHelp is not null) return;
-        ApplyBattleHelp(await InSession(plugin.Api.GetBattleHelp(disposeCancellation.Token)));
-    }
+        var next = await plugin.Api.GetBattleHelp(token);
+        return () => ApplyBattleHelp(next);
+    }, static () => { }, until => nextBattleHelpAt = until, deferLiveUpdates: false);
 
     private void ApplyBattleHelp(BattleHelpDto next)
     {
         if (!plugin.Api.Catalogs.TryApply([next], () =>
         {
             battleHelp = next;
+            nextBattleHelpAt = null;
             battleMoveHelp.Clear();
             foreach (var move in next.Moves) battleMoveHelp[move.Name] = move;
-        })) RetryCatalogs();
+        }))
+        {
+            if (nextBattleHelpAt is not null) nextBattleHelpAt = DateTimeOffset.UtcNow.AddSeconds(5);
+            RetryCatalogs();
+        }
     }
 
-    private void DrawBattleMoveTooltip(string name, BattleTypePreview? preview = null, BattleMoveDto? selectedMove = null)
+    private void DrawMoveTiles(IReadOnlyList<string> moves, bool stacked)
+    {
+        var scale = CompanionScale;
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(4, 3) * scale);
+        if (ImGui.BeginTable("Moves", stacked || ImGui.GetContentRegionAvail().X < 318 * scale ? 1 : 2,
+            ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
+        {
+            foreach (var name in moves)
+            {
+                ImGui.TableNextColumn();
+                var pos = ImGui.GetCursorScreenPos();
+                var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), 30 * scale);
+                ImGui.Dummy(size);
+                var draw = ImGui.GetWindowDrawList();
+                draw.AddRectFilled(pos, pos + size, ImGui.GetColorU32(new Vector4(.16f, .17f, .21f, 1)), 3 * scale);
+                draw.AddRect(pos, pos + size, ImGui.GetColorU32(CompanionPanelBorder), 3 * scale);
+                var inset = 6 * scale;
+                var left = inset;
+                if (size.X >= 50 * scale + ImGui.CalcTextSize(name).X * .82f &&
+                    battleMoveHelp.TryGetValue(BattleLayout.MoveLabel(name).Name, out var info) &&
+                    DrawTypeBadgeAt(info.Type, pos + new Vector2(6, 7) * scale, 32 * scale))
+                    left += 38 * scale;
+                RaidText(pos + new Vector2(left, (size.Y - ImGui.GetTextLineHeight()) / 2), size.X - left - inset, name, Vector4.One);
+                DrawBattleMoveTooltip(name);
+            }
+            ImGui.EndTable();
+        }
+        ImGui.PopStyleVar();
+    }
+
+    private void DrawBattleMoveTooltip(string name, BattleTypePreview? preview = null, BattleMoveDto? selectedMove = null, MoveTypeHintDto? hint = null)
     {
         if (!ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) return;
         var label = BattleLayout.MoveLabel(name);
@@ -119,7 +155,7 @@ public sealed partial class MainWindow
         if (move is null && preview is null) return;
         ImGui.BeginTooltip();
         ImGui.PushTextWrapPos(ImGui.GetFontSize() * 28);
-        if (move is not null) DrawMoveDetails(move, label.Power, showName: true);
+        if (move is not null) DrawMoveDetails(move, label.Power, showName: true, hint: hint);
         else ImGui.TextUnformatted(label.ButtonText);
         if (preview is not null)
         {
@@ -137,10 +173,19 @@ public sealed partial class MainWindow
         else ImGui.TextDisabled("Move details unavailable.");
     }
 
-    private static void DrawMoveDetails(MoveDetailsDto move, int? currentPower = null, bool showName = false)
+    private static void DrawMoveDetails(MoveDetailsDto move, int? currentPower = null, bool showName = false, MoveTypeHintDto? hint = null)
     {
-        var heading = $"{move.Type} / {move.Category}";
-        ImGui.TextColored(TypeColor(move.Type), showName ? $"{move.Name} / {heading}" : heading);
+        var type = hint is { Type.Length: > 0 } ? hint.Type : move.Type;
+        var category = hint is { Category.Length: > 0 } ? hint.Category : move.Category;
+        var heading = $"{type} / {category}";
+        var title = showName ? $"{move.Name} / {heading}" : heading;
+        if (ImGui.GetContentRegionAvail().X > ImGui.CalcTextSize(title).X + 28 * CompanionScale &&
+            DrawCategory(category, ImGui.GetCursorScreenPos()))
+        {
+            ImGui.Dummy(new(16 * CompanionScale, ImGui.GetTextLineHeight()));
+            ImGui.SameLine(0, 4 * CompanionScale);
+        }
+        ImGui.TextColored(TypeColor(type), title);
         var power = currentPower ?? move.Power;
         var accuracy = move.Accuracy is int percent ? $"{percent}%" : "Always";
         ImGui.TextWrapped($"Power {(power > 0 ? power.ToString() : "N/A")} / Accuracy {accuracy} / PP {move.Pp}");
@@ -171,6 +216,7 @@ public sealed partial class MainWindow
     private void ResetCollectionView()
     {
         pendingClipboard = null;
+        nextBattleHelpAt = null;
         battleHelp = null; battleMoveHelp.Clear();
     }
 }

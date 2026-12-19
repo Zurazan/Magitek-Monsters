@@ -12,7 +12,7 @@ namespace MagitekMonsters.Services;
 public sealed class AssetCatalogSnapshot
 {
     public const string FileName = "asset-catalog.bin";
-    private const int Version = 1;
+    private const int Version = 2;
     private const int MaximumEntries = 100_000;
     private const int MaximumTextBytes = 1024 * 1024;
     private const int ChecksumBytes = 32;
@@ -21,10 +21,8 @@ public sealed class AssetCatalogSnapshot
 
     public readonly record struct PortraitBounds(SpriteRegion Region, int Width, int Height);
     public byte[] ManifestHash { get; private init; } = [];
-    public bool ModernSprites { get; private init; }
     public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<(string Species, bool Shiny), string> Pokemon { get; } = [];
-    public Dictionary<(string Species, bool Shiny), string> Animations { get; } = [];
+    public Dictionary<(string Species, bool Shiny, bool Female), string> Pokemon { get; } = [];
     public Dictionary<string, PortraitBounds> Regions { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static AssetCatalogSnapshot FromManifest(string path) => FromManifest(File.ReadAllBytes(path));
@@ -34,26 +32,16 @@ public sealed class AssetCatalogSnapshot
         using var json = ReadJson(data);
         var root = json.RootElement;
         if (root.GetProperty("format").GetInt32() != 1) throw new InvalidDataException("Unsupported graphics manifest.");
-        var result = new AssetCatalogSnapshot {
-            ManifestHash = SHA256.HashData(data.Span),
-            ModernSprites = root.TryGetProperty("pokemonStyle", out var style) && style.GetString() == PokemonSpriteSource.Style
-        };
+        var result = new AssetCatalogSnapshot { ManifestHash = SHA256.HashData(data.Span) };
         foreach (var entry in root.GetProperty("itemAliases").EnumerateObject())
             result.Aliases[SpriteNames.Normalize(entry.Name)] = SpriteNames.Normalize(entry.Value.GetString()!);
         foreach (var entry in root.GetProperty("pokemon").EnumerateObject())
             foreach (var variant in entry.Value.EnumerateObject())
             {
                 var path = variant.Value.GetString()!; ValidatePath(path);
-                result.Pokemon[(SpriteNames.Normalize(entry.Name), Variant(variant.Name))] = path;
+                var (shiny, female) = Variant(variant.Name);
+                result.Pokemon[(SpriteNames.Normalize(entry.Name), shiny, female)] = path;
             }
-        if (root.TryGetProperty("pokemonAnimations", out var animations))
-            foreach (var entry in animations.EnumerateObject())
-                foreach (var variant in entry.Value.EnumerateObject())
-                {
-                    var shiny = Variant(variant.Name); var id = variant.Value.GetString()!;
-                    _ = PokemonSpriteSource.AnimationUrl(id, shiny);
-                    result.Animations[(SpriteNames.Normalize(entry.Name), shiny)] = id;
-                }
         if (root.TryGetProperty("pokemonRegions", out var regions))
             foreach (var entry in regions.EnumerateObject())
             {
@@ -85,25 +73,19 @@ public sealed class AssetCatalogSnapshot
             throw new InvalidDataException("Unsupported asset snapshot.");
         var sourceHash = reader.ReadBytes(ChecksumBytes);
         if (!sourceHash.AsSpan().SequenceEqual(manifestHash)) throw new InvalidDataException("Stale asset snapshot.");
-        var result = new AssetCatalogSnapshot { ManifestHash = sourceHash, ModernSprites = ReadFlag(reader, end) };
+        var result = new AssetCatalogSnapshot { ManifestHash = sourceHash };
         var count = ReadCount(reader, end, 8); result.Aliases.EnsureCapacity(count);
         for (var index = 0; index < count; index++)
         {
             var key = ReadKey(reader, end); var value = ReadKey(reader, end);
             if (!result.Aliases.TryAdd(key, value)) throw new InvalidDataException("Duplicate asset alias.");
         }
-        count = ReadCount(reader, end, 9); result.Pokemon.EnsureCapacity(count);
+        count = ReadCount(reader, end, 10); result.Pokemon.EnsureCapacity(count);
         for (var index = 0; index < count; index++)
         {
-            var key = ReadKey(reader, end); var shiny = ReadFlag(reader, end); var path = ReadText(reader, end); ValidatePath(path);
-            if (!result.Pokemon.TryAdd((key, shiny), path)) throw new InvalidDataException("Duplicate asset portrait.");
-        }
-        count = ReadCount(reader, end, 9); result.Animations.EnsureCapacity(count);
-        for (var index = 0; index < count; index++)
-        {
-            var key = ReadKey(reader, end); var shiny = ReadFlag(reader, end); var id = ReadText(reader, end);
-            _ = PokemonSpriteSource.AnimationUrl(id, shiny);
-            if (!result.Animations.TryAdd((key, shiny), id)) throw new InvalidDataException("Duplicate asset animation.");
+            var key = ReadKey(reader, end); var shiny = ReadFlag(reader, end); var female = ReadFlag(reader, end);
+            var path = ReadText(reader, end); ValidatePath(path);
+            if (!result.Pokemon.TryAdd((key, shiny, female), path)) throw new InvalidDataException("Duplicate asset portrait.");
         }
         count = ReadCount(reader, end, 28); result.Regions.EnsureCapacity(count);
         for (var index = 0; index < count; index++)
@@ -123,16 +105,13 @@ public sealed class AssetCatalogSnapshot
         stream.SetLength(0); stream.Position = 0;
         using (var writer = new BinaryWriter(stream, Utf8, leaveOpen: true))
         {
-            writer.Write(Magic); writer.Write(Version); writer.Write(snapshot.ManifestHash); writer.Write(snapshot.ModernSprites);
+            writer.Write(Magic); writer.Write(Version); writer.Write(snapshot.ManifestHash);
             writer.Write(snapshot.Aliases.Count);
             foreach (var entry in snapshot.Aliases.OrderBy(entry => entry.Key, StringComparer.Ordinal))
             { WriteText(writer, entry.Key); WriteText(writer, entry.Value); }
             writer.Write(snapshot.Pokemon.Count);
-            foreach (var entry in snapshot.Pokemon.OrderBy(entry => entry.Key.Species, StringComparer.Ordinal).ThenBy(entry => entry.Key.Shiny))
-            { WriteText(writer, entry.Key.Species); writer.Write(entry.Key.Shiny); WriteText(writer, entry.Value); }
-            writer.Write(snapshot.Animations.Count);
-            foreach (var entry in snapshot.Animations.OrderBy(entry => entry.Key.Species, StringComparer.Ordinal).ThenBy(entry => entry.Key.Shiny))
-            { WriteText(writer, entry.Key.Species); writer.Write(entry.Key.Shiny); WriteText(writer, entry.Value); }
+            foreach (var entry in snapshot.Pokemon.OrderBy(entry => entry.Key.Species, StringComparer.Ordinal).ThenBy(entry => entry.Key.Shiny).ThenBy(entry => entry.Key.Female))
+            { WriteText(writer, entry.Key.Species); writer.Write(entry.Key.Shiny); writer.Write(entry.Key.Female); WriteText(writer, entry.Value); }
             writer.Write(snapshot.Regions.Count);
             foreach (var entry in snapshot.Regions.OrderBy(entry => entry.Key, StringComparer.Ordinal))
             {
@@ -157,8 +136,10 @@ public sealed class AssetCatalogSnapshot
         return JsonDocument.Parse(data[offset..]);
     }
 
-    private static bool Variant(string name) => name switch {
-        "normal" => false, "shiny" => true, _ => throw new InvalidDataException("Invalid sprite variant.")
+    private static (bool Shiny, bool Female) Variant(string name) => name switch {
+        "normal" => (false, false), "shiny" => (true, false),
+        "female" => (false, true), "femaleShiny" => (true, true),
+        _ => throw new InvalidDataException("Invalid sprite variant.")
     };
 
     private static void ValidatePath(string path)

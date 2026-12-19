@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace MagitekMonsters.Models;
 
@@ -17,8 +18,6 @@ public sealed class UserDto
     public string? VanityCode { get; set; }
     public string Provider { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
-    public string? CharacterName { get; set; }
-    public string? HomeWorld { get; set; }
 }
 
 public sealed class TrainerSnapshotDto
@@ -30,7 +29,6 @@ public sealed class TrainerSnapshotDto
     public string? ActiveRaidId { get; set; }
     public bool RaidLocked { get; set; }
     public CoopRaidProgressDto RaidProgress { get; set; } = new();
-    public SearchCooldownDto? SearchCooldown { get; set; }
     public SpecialTrialProgressDto SpecialTrials { get; set; } = new();
     public LegendaryProgressDto Legendary { get; set; } = new();
     public FrontierProgressDto Frontier { get; set; } = new();
@@ -83,11 +81,6 @@ public sealed record TrainerStorageDeltaDto(string BaseVersion, IReadOnlyList<St
     public IReadOnlyList<string>? RemovedPokemonIds { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool TeamPlacement { get; init; }
-}
-
-public sealed class SearchCooldownDto
-{
-    public double RemainingSeconds { get; set; }
 }
 
 public sealed class PveProgressDto
@@ -237,6 +230,8 @@ public sealed class EvolutionEnvironmentRouteDto
     public List<EvolutionEnvironmentCheckDto> EnvironmentChecks { get; set; } = [];
 }
 
+public sealed record EvolutionTravelResult(string? ChangeId, Dictionary<string, double>? Progress);
+
 public sealed class EvolutionProgressDto
 {
     public bool Gigantamax { get; set; }
@@ -257,6 +252,17 @@ public sealed class PendingMoveDto
 
 public sealed class PokedexDto
 {
+    private IReadOnlyList<ResearchHabitat> habitats = [];
+    private HabitatJournal? journal;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HabitatJournal Journal => journal ??= new(habitats, HabitatCounts);
+    public void SetHabitats(IReadOnlyList<ResearchHabitat> areas)
+    {
+        if (ReferenceEquals(habitats, areas)) return;
+        habitats = areas;
+        journal = null;
+    }
+    public byte[] HabitatCounts { get; set; } = [];
     public int Caught { get; set; }
     public int ShinyCaught { get; set; }
     public int Total { get; set; }
@@ -269,7 +275,6 @@ public sealed class PokemonDto
 {
     public string? TradeLockId { get; set; }
     public string OriginalTrainerUid { get; set; } = "";
-    public string OriginalTrainerName { get; set; } = "";
     public LeagueVitalDto? Vitals { get; set; }
     public string FusionHostId { get; set; } = string.Empty;
     public FusionOptionDto? Fusion { get; set; }
@@ -329,6 +334,7 @@ public sealed class PokemonDto
 
 public sealed class PokedexCatalogDto
 {
+    public string? Version { get; set; }
     public List<PokedexEntryDto> Pokemon { get; set; } = [];
 }
 
@@ -382,9 +388,12 @@ public sealed class PokedexEntryDto
     public string Species { get; set; } = string.Empty;
     public bool Registered { get; set; }
     public List<string> Methods { get; set; } = [];
+    public List<PokedexSourceDto> Sources { get; set; } = [];
     public List<string> WildLocations { get; set; } = [];
     public List<string> Forms { get; set; } = [];
 }
+
+public sealed record PokedexSourceDto(int MethodIndex, string Kind, string Id, string Label, string? Form);
 
 public sealed class InventoryEntryDto
 {
@@ -394,7 +403,9 @@ public sealed class InventoryEntryDto
 
 public sealed class EncounterDto
 {
+    public BattleSnapshotDto? InitialBattle { get; set; }
     public string Id { get; set; } = string.Empty;
+    public string? BossBattleId { get; set; }
     public string HabitatId { get; set; } = string.Empty;
     public uint TerritoryId { get; set; }
     public string? TargetSpecies { get; set; }
@@ -402,6 +413,7 @@ public sealed class EncounterDto
     public double CaptureDifficulty { get; set; }
     public string Status { get; set; } = string.Empty;
     public int Attempts { get; set; }
+    public DateTimeOffset? CreatedAt { get; set; }
     public string ExpiresAt { get; set; } = string.Empty;
 }
 
@@ -419,6 +431,7 @@ public sealed class StarterDto
 
 public sealed class HabitatDto
 {
+    public bool DynamicEncounters { get; set; }
     public bool Catalogued { get; set; } = true;
     public int MinLevel { get; set; }
     public int MaxLevel { get; set; }
@@ -430,8 +443,24 @@ public sealed class HabitatDto
     public List<string> Species { get; set; } = [];
 }
 
-public sealed class ShopCatalogDto
+public sealed class ShopCatalogDto : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    public string[]? ItemIds { get; set; }
+    public string[]? TrainingItemIds { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        if (ItemIds is null && TrainingItemIds is null) return;
+        if (ItemIds is null || TrainingItemIds is null) throw new System.Text.Json.JsonException("Incomplete shop catalog.");
+        var inventory = new Dictionary<string, ShopItemDto>(InventoryItems.Count, StringComparer.Ordinal);
+        foreach (var item in InventoryItems)
+            if (!inventory.TryAdd(item.Id, item)) throw new System.Text.Json.JsonException("Duplicate inventory item.");
+        ShopItemDto Resolve(string id) => inventory.TryGetValue(id, out var item) ? item : throw new System.Text.Json.JsonException("Unknown shop item.");
+        Items = ItemIds.Select(Resolve).ToList();
+        TrainingItems = TrainingItemIds.Select(Resolve).ToList();
+        ItemIds = TrainingItemIds = null;
+    }
+
     public List<ShopItemDto> Items { get; set; } = [];
     public List<ShopItemDto> TrainingItems { get; set; } = [];
     public List<ShopItemDto> InventoryItems { get; set; } = [];
@@ -478,12 +507,16 @@ public sealed class PrizePokemonDto
 
 public sealed class OpponentCatalogDto
 {
+    public string? BaseRevision { get; set; }
+    public RegionalLeagueDto? CommunityLeague { get; set; }
     public List<RegionalLeagueDto> Regions { get; set; } = [];
     public List<OpponentDto> Opponents { get; set; } = [];
 }
 
 public sealed class OpponentDto
 {
+    public string? Arena { get; set; }
+    public bool ArenaNight { get; set; }
     public string? GameType { get; set; }
     public string? RegionId { get; set; }
     public string? MilestoneId { get; set; }
@@ -548,6 +581,7 @@ public sealed class BattleSnapshotDto
     public string GameType { get; set; } = "singles";
     public List<BattleCombatantDto?> PlayerActives { get; set; } = [];
     public List<BattleCombatantDto?> OpponentActives { get; set; } = [];
+    public BattleTeamCountDto? OpponentTeamCount { get; set; }
     public List<BattleTeamSheetDto> OpponentTeamSheet { get; set; } = [];
     public RaidProgressDto? Raid { get; set; }
     public string? FormatId { get; set; }
@@ -584,6 +618,8 @@ public sealed class BattleSnapshotDto
 
 public sealed record BattleHazardDto(string Id, int Layers);
 
+public sealed record BattleTeamCountDto(int Total, int Remaining);
+
 public sealed class BattleHazardsDto
 {
     public List<BattleHazardDto> Player { get; set; } = [];
@@ -592,6 +628,7 @@ public sealed class BattleHazardsDto
 
 public sealed class BattleCombatantDto
 {
+    public string[]? Types { get; set; }
     public string? Pokeball { get; set; }
     public string TeraType { get; set; } = string.Empty;
     public Dictionary<string, int>? StatStages { get; set; }
@@ -620,6 +657,7 @@ public sealed class BattleActiveDto
 {
     public bool Trapped { get; set; }
     public bool PassRequired { get; set; }
+    public List<int>? CommandingTargets { get; set; }
     public bool CanUseBag { get; set; }
     public bool CanMegaEvo { get; set; }
     public bool CanUltraBurst { get; set; }
@@ -664,6 +702,7 @@ public sealed class BattleSideDto
 
 public sealed class BattleSidePokemonDto
 {
+    public bool Confused { get; set; }
     public List<LeagueMoveDto> PpMoves { get; set; } = [];
     public bool Reviving { get; set; }
     public string Ident { get; set; } = string.Empty;

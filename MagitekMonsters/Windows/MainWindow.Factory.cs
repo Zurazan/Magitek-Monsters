@@ -1,5 +1,5 @@
-using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
@@ -21,99 +21,85 @@ public sealed partial class MainWindow
         if (factoryViewKey != key)
         {
             factoryViewKey = key;
+            frontierFocus = 0;
             factoryPicks.Clear();
             factorySwapOut = factorySwapIn = string.Empty;
         }
 
-        ImGui.BeginDisabled(busy);
-        DrawGoalText("Hover a rental to inspect its build.", CompanionMuted);
         if (drafting)
         {
-            DrawFactoryGrid("FactoryDraft", run.Offers, entry =>
-            {
-                var order = factoryPicks.IndexOf(entry.Id);
-                var caption = order < 0 ? "Rental" : order == 0 ? "Pick 1 / Lead" : $"Pick {order + 1}";
-                if (DrawFrontierMember(entry.Pokemon, caption, true, order >= 0, order < 0 && factoryPicks.Count >= 3))
-                {
-                    if (order >= 0) factoryPicks.RemoveAt(order);
-                    else factoryPicks.Add(entry.Id);
-                }
-            });
-        }
-        else
-        {
-            DrawGoalText("Your team / Choose one to return", CompanionAccent);
-            DrawFactoryGrid("FactoryCurrent", run.Team, entry =>
-            {
-                var selected = factorySwapOut == entry.Id;
-                if (!DrawFrontierMember(entry.Pokemon, selected ? "Selected to return" : "Your rental", true, selected)) return;
-                factorySwapOut = selected ? string.Empty : entry.Id;
-                factorySwapIn = string.Empty;
-            });
-            if (factorySwapOut.Length > 0)
-            {
-                ImGui.Spacing();
-                DrawGoalText("Opponent rentals / Choose one to borrow", CompanionAccent);
-                DrawFactoryGrid("FactorySwap", run.Offers, entry =>
-                {
-                    var selected = factorySwapIn == entry.Id;
-                    if (DrawFrontierMember(entry.Pokemon, selected ? "Selected to borrow" : "Rental offer", true, selected))
-                        factorySwapIn = selected ? string.Empty : entry.Id;
-                });
-            }
-        }
-        ImGui.EndDisabled();
-        ImGui.Spacing();
-
-        if (drafting)
-        {
-            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-            ImGui.BeginDisabled(busy || factoryPicks.Count != 3);
-            if (DrawAccentButton($"Confirm team ({factoryPicks.Count}/3)", new Vector2(0, 34 * CompanionScale), CompanionAccent))
+            DrawFrontierPicker(run.Offers, true);
+            var remaining = 3 - factoryPicks.Count;
+            if (FrontierRunActions(remaining == 0 ? "Start Factory run" : $"Choose {remaining} more", remaining != 0))
             {
                 var picks = factoryPicks.ToArray();
                 Run(() => ConfirmFactory(picks), "Saving your Factory team...");
             }
-            ImGui.EndDisabled();
-            SameLineIfFits("End run", right);
-            ImGui.BeginDisabled(busy);
-            if (DrawAccentButton("End run", new Vector2(0, 34 * CompanionScale), PokemonOrange)) ImGui.OpenPopup("End Frontier run?");
-            ImGui.EndDisabled();
             return;
         }
 
-        if (factorySwapIn.Length > 0)
+        ImGui.BeginDisabled(busy);
+        FrontierLine("YOUR RENTALS", "One optional swap");
+        DrawFactoryRow(run.Team, false);
+        FrontierLine("OPPONENT'S RENTALS", "Choose one from each team to swap");
+        DrawFactoryRow(run.Offers, true);
+        ImGui.EndDisabled();
+
+        var outgoing = run.Team.FirstOrDefault(entry => entry.Id == factorySwapOut);
+        var incoming = run.Offers.FirstOrDefault(entry => entry.Id == factorySwapIn);
+        var focus = incoming ?? outgoing ?? run.Team.FirstOrDefault();
+        if (focus is not null) DrawFrontierDetails(focus.Pokemon, false);
+
+        var swapping = factorySwapOut.Length > 0 || factorySwapIn.Length > 0;
+        var error = swapping ? FactoryPresentation.SwapError(run, factorySwapOut, factorySwapIn) : "";
+        if (swapping)
         {
-            var error = FactoryPresentation.SwapError(run, factorySwapOut, factorySwapIn);
-            if (error.Length > 0) DrawGoalText(error, PokemonOrange);
-            ImGui.BeginDisabled(busy || error.Length > 0);
-            if (DrawAccentButton("Swap and continue", new Vector2(0, 34 * CompanionScale), PokemonGreen))
-            {
-                var outgoing = factorySwapOut;
-                var incoming = factorySwapIn;
-                Run(() => ContinueFactory(outgoing, incoming), "Saving your rental swap...");
-            }
+            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+            ImGui.AlignTextToFramePadding();
+            if (error.Length > 0) DrawGoalText(error, PokemonYellow);
+            else DrawGoalText($"Swap {outgoing!.Pokemon.DisplaySpecies} for {incoming!.Pokemon.DisplaySpecies}", CompanionAccent);
+            var width = ImGui.CalcTextSize("Cancel swap").X + 20 * CompanionScale;
+            if (right - ImGui.GetItemRectMax().X > width + ImGui.GetStyle().ItemSpacing.X)
+                ImGui.SameLine(0, right - width - ImGui.GetItemRectMax().X);
+            ImGui.BeginDisabled(busy);
+            if (DrawCompanionSegment("Cancel swap", false, width)) factorySwapOut = factorySwapIn = string.Empty;
             ImGui.EndDisabled();
         }
-        DrawFrontierRunActions("Keep team and continue", () => Run(ContinueFrontier, "Starting the next Factory fight..."));
+        if (!FrontierRunActions(swapping ? "Swap and continue" : "Keep team and continue", error.Length > 0)) return;
+        if (swapping) Run(() => ContinueFactory(outgoing!.Id, incoming!.Id), "Saving your rental swap...");
+        else Run(ContinueFrontier, "Starting the next Factory fight...");
     }
 
-    private static void DrawFactoryGrid(string id, List<FrontierMemberDto> members, Action<FrontierMemberDto> draw)
+    private void DrawFactoryRow(IReadOnlyList<FrontierMemberDto> entries, bool offers)
     {
-        if (members.Count == 0)
+        if (entries.Count == 0)
         {
             DrawGoalText("No rentals are available.", CompanionMuted);
             return;
         }
-        if (!ImGui.BeginTable(id, FactoryPresentation.Columns(ImGui.GetContentRegionAvail().X, CompanionScale), ImGuiTableFlags.SizingStretchSame)) return;
-        foreach (var member in members)
+        var scale = CompanionScale;
+        var width = ImGui.GetContentRegionAvail().X;
+        var horizontal = width >= 655 * scale || width < 365 * scale;
+        var columns = horizontal && width < 365 * scale ? 1 : FactoryPresentation.Columns(width, scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(4, 3) * scale);
+        if (ImGui.BeginTable(offers ? "FactoryOffers" : "FactoryCurrent", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
         {
-            ImGui.TableNextColumn();
-            ImGui.PushID(member.Id);
-            draw(member);
-            ImGui.PopID();
+            for (var i = 0; i < entries.Count; i++)
+            {
+                ImGui.TableNextColumn();
+                var entry = entries[i];
+                var selected = (offers ? factorySwapIn : factorySwapOut) == entry.Id;
+                ImGui.PushID(entry.Id);
+                if (DrawFrontierMember(entry.Pokemon, !offers && i == 0 ? "LEAD" : "", selected, horizontal))
+                {
+                    if (offers) factorySwapIn = selected ? string.Empty : entry.Id;
+                    else factorySwapOut = selected ? string.Empty : entry.Id;
+                }
+                ImGui.PopID();
+            }
+            ImGui.EndTable();
         }
-        ImGui.EndTable();
+        ImGui.PopStyleVar();
     }
 
     private async Task BeginFactoryDraft(string bracket)

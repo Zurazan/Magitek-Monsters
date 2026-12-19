@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -16,13 +17,25 @@ public sealed partial class MainWindow
     private int onlineRosterBox;
     private int onlineRosterPage;
     private string onlineRosterSearch = string.Empty;
+    private string? onlineReplacementId;
 
-    private void OpenOnlineRosterPicker(PvpFormatDto format)
+    private void OpenOnlineRosterPicker(PvpFormatDto format, string? replacement = null)
     {
+        onlineReplacementId = replacement;
+        onlineSavedTeams = false;
         onlineRosterFriendly = onlineView == 2;
         onlineRosterFormat = format;
         onlineRosterSource = 0; onlineRosterBox = 0; onlineRosterPage = 0; onlineRosterSearch = string.Empty;
         requestOnlineRosterPicker = true;
+    }
+
+    private bool ReplaceOnlineMember(HashSet<string> ids, PokemonDto pokemon)
+    {
+        if (CollectionLocked || onlineReplacementId is null || ids.Contains(pokemon.Id) || !ids.Contains(onlineReplacementId)) return false;
+        var order = SelectedOnlinePokemon(ids).Select(entry => entry.Id == onlineReplacementId ? pokemon.Id : entry.Id).ToArray();
+        SetOnlineLineup(ids, order);
+        onlineReplacementId = null;
+        return true;
     }
 
     private void DrawOnlineRosterPicker()
@@ -35,15 +48,41 @@ public sealed partial class MainWindow
         if (!BeginCenteredModal("Choose battle Pokémon", ref open, ImGuiWindowFlags.None)) return;
         var owned = OnlineOwnedPokemon(); var ids = onlineRosterFriendly ? friendlyTeamIds : pvpTeamIds;
         SynchronizeOnlineRoster(ids, owned, format.MaxTeamSize);
+        var target = onlineReplacementId is null ? null : SelectedOnlinePokemon(ids).FirstOrDefault(p => p.Id == onlineReplacementId);
+        if (target is null) onlineReplacementId = null;
+        var replacing = target is not null;
         ImGui.TextColored(CompanionAccent, $"REGISTERED TEAM / {ids.Count} of {format.MaxTeamSize}");
-        ImGui.TextWrapped("Click a registered name to remove it, then choose a replacement below. Your PvE party and PC positions stay unchanged.");
         ImGui.BeginDisabled(CollectionLocked);
-        if (ids.Count > 0 && ImGui.BeginTable("OnlineRegisteredNames", ImGui.GetContentRegionAvail().X >= 540 * scale ? 3 : 2, ImGuiTableFlags.SizingStretchSame))
+        if (target is not null)
+        {
+            var name = target.Nickname.Length > 0 ? target.Nickname : target.DisplaySpecies;
+            ImGui.TextWrapped($"Choose a replacement for {name}. Your party and PC stay unchanged.");
+            if (DrawAccentButton("Remove from lineup", Vector2.Zero, PokemonOrange))
+            {
+                ids.Remove(target.Id);
+                pvpTeamError = "";
+                onlineReplacementId = null;
+                ImGui.CloseCurrentPopup();
+            }
+        }
+        else
+        {
+            ImGui.TextWrapped("Choose Pokémon from your party or PC. This only changes your online lineup.");
+            if (DrawAccentButton("Use party", Vector2.Zero, CompanionAccent))
+            {
+                ClearOnlineRoster(ids);
+                AddOnlineParty(owned, ids, format.MaxTeamSize);
+            }
+            ImGui.SameLine();
+            if (DrawAccentButton("Clear team", Vector2.Zero, PokemonOrange)) ClearOnlineRoster(ids);
+        }
+        if (!replacing && ids.Count > 0 && ImGui.BeginTable("OnlineRegisteredNames", ImGui.GetContentRegionAvail().X >= 540 * scale ? 3 : 2, ImGuiTableFlags.SizingStretchSame))
         {
             foreach (var pokemon in SelectedOnlinePokemon(ids))
             {
                 ImGui.TableNextColumn();
-                if (DrawAccentButton($"Remove {pokemon.Nickname}##RemoveRoster{pokemon.Id}", new Vector2(-1, 26 * scale), PokemonOrange)) { ids.Remove(pokemon.Id); pvpTeamError = string.Empty; }
+                var name = pokemon.Nickname.Length > 0 ? pokemon.Nickname : pokemon.DisplaySpecies;
+                if (DrawAccentButton($"Remove {name}##RemoveRoster{pokemon.Id}", new Vector2(-1, 26 * scale), PokemonOrange)) { ids.Remove(pokemon.Id); pvpTeamError = string.Empty; }
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{pokemon.DisplaySpecies} / {PvpRoster.Location(pokemon)}");
             }
             ImGui.EndTable();
@@ -65,7 +104,8 @@ public sealed partial class MainWindow
             if (ImGui.BeginCombo("Box", onlineRosterBox == 0 ? "All boxes" : BoxLabel(onlineRosterBox)))
             {
                 if (ImGui.Selectable("All boxes", onlineRosterBox == 0)) { onlineRosterBox = 0; onlineRosterPage = 0; }
-                foreach (var box in owned.Where(pokemon => pokemon.PartySlot is null).Select(pokemon => pokemon.BoxNumber).Distinct().Order())
+                onlineRosterBoxes ??= owned.Where(pokemon => pokemon.PartySlot is null).Select(pokemon => pokemon.BoxNumber).Distinct().Order().ToArray();
+                foreach (var box in onlineRosterBoxes)
                     if (ImGui.Selectable(BoxLabel(box), onlineRosterBox == box)) { onlineRosterBox = box; onlineRosterPage = 0; }
                 ImGui.EndCombo();
             }
@@ -85,16 +125,24 @@ public sealed partial class MainWindow
             {
                 ImGui.TableNextColumn();
                 var selected = ids.Contains(pokemon.Id);
-                if (DrawOnlinePartyCard(pokemon, format, selected, selected || ids.Count < format.MaxTeamSize))
-                { if (selected) ids.Remove(pokemon.Id); else ids.Add(pokemon.Id); pvpTeamError = string.Empty; }
+                if (!DrawOnlineCard(pokemon, format, selected, replacing ? !selected : selected || ids.Count < format.MaxTeamSize, 0)) continue;
+                if (replacing)
+                {
+                    if (ReplaceOnlineMember(ids, pokemon)) ImGui.CloseCurrentPopup();
+                }
+                else
+                {
+                    if (selected) ids.Remove(pokemon.Id); else ids.Add(pokemon.Id);
+                    pvpTeamError = string.Empty;
+                }
             }
             ImGui.EndTable();
         }
         ImGui.EndDisabled();
-        if (candidates.Count == 0) ImGui.TextWrapped("No owned Pokémon match these filters. Fusion partners are unavailable until unfused.");
+        if (candidates.Count == 0) ImGui.TextWrapped("No available Pokémon match these filters. Fusion partners and Pokémon reserved for trades are unavailable.");
         ImGui.EndChild();
         OnlineText(summary, CompanionMuted);
-        if (DrawAccentButton("Done", new Vector2(-1, 30 * scale), CompanionAccent)) ImGui.CloseCurrentPopup();
+        if (DrawAccentButton(replacing ? "Cancel" : "Done", new Vector2(-1, 30 * scale), CompanionAccent)) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
 }

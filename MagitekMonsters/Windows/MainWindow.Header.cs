@@ -29,7 +29,7 @@ public sealed partial class MainWindow
             new HeaderCurrency(WalletCurrency.RankTokens, "RT", (trainer.PvpProfile.RankTokens?.Balance ?? 0).ToString("N0"))
         };
         var outerWidth = Math.Max(1, ImGui.GetContentRegionAvail().X);
-        var identityCode = trainer.User.VanityCode ?? trainer.User.TrainerId;
+        var identityCode = trainer.User.TrainerId;
         var plan = CompanionHeaderLayout.Plan(Math.Max(1, outerWidth - padding.X * 2), lineHeight, buttonSize, scale,
             ImGui.CalcTextSize(string.IsNullOrWhiteSpace(identityCode) ? "TRAINER ID PENDING" : identityCode).X + 10 * scale,
             ImGui.CalcTextSize(number + " Users Online").X + 4 * scale,
@@ -45,13 +45,19 @@ public sealed partial class MainWindow
             ImGui.GetColorU32(new Vector4(0.13f, 0.15f, 0.19f, 1)), ImGui.GetColorU32(CompanionSurface),
             ImGui.GetColorU32(CompanionSurface), ImGui.GetColorU32(new Vector4(0.13f, 0.15f, 0.19f, 1)));
         var origin = ImGui.GetCursorScreenPos();
-        var name = trainer.User.DisplayName;
-        HeaderText(origin, plan.Name, name, CompanionAccent, 1.25f);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(name);
+        var name = trainer.User.VanityCode ?? "Trainer";
+        var onHabitatBoard = mainSection == 0 && !showHabitatJournal && battle is null && trainer.ActiveEncounter is null
+            && !LeagueBusy && !FrontierBusy;
+        var nameRegion = onHabitatBoard ? plan.Name : DrawFieldReportHeader(origin, plan.Name);
+        HeaderText(origin, nameRegion, name, CompanionAccent, 1.25f);
+        if (trainer.User.VanityCode is not null)
+        {
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click to copy your vanity code.");
+            if (ImGui.IsItemClicked()) ImGui.SetClipboardText(name);
+        }
 
         ImGui.SetCursorScreenPos(origin + new Vector2(plan.Uid.X, plan.Uid.Y));
         DrawCopyableTrainerId(identityCode, plan.Uid.Width);
-        if (trainer.User.VanityCode is not null && ImGui.IsItemHovered()) ImGui.SetTooltip($"Permanent UID: {trainer.User.TrainerId}\nClick to copy your vanity code.");
         if (plan.DividerX is { } divider)
             draw.AddText(origin + new Vector2(divider - ImGui.CalcTextSize("|").X / 2, plan.Uid.Y), ImGui.GetColorU32(CompanionMuted with { W = 0.55f }), "|");
         var onlinePosition = origin + new Vector2(plan.Online.X, plan.Online.Y);

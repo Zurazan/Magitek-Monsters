@@ -30,7 +30,7 @@ public sealed partial class MainWindow
     private OpponentDto? RematchOpponent(BattleSnapshotDto current) =>
         current is { Kind: "trainer", Status: "won" or "lost" or "draw", LeagueId: null, FrontierId: null, Raid: null }
         && current.Result?.CaptureAvailable != true
-            ? opponents.FirstOrDefault(opponent => opponent.Id == current.OpponentId)
+            ? PvePresentation.Find(opponents, current.OpponentId)
             : null;
 
     private string? TrainerRematchRestriction(BattleSnapshotDto current)
@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         {
             circuitId = pveSetupOpponentId == opponent.Id && RegionalPreparationLock(opponent, pveSetupCircuitId) is null
                 ? pveSetupCircuitId
-                : regionalLeagues.SelectMany(region => region.Circuits)
+                : LeagueRegion(opponent.RegionId)?.Circuits
                     .FirstOrDefault(circuit => circuit.RegionId == opponent.RegionId && RegionalPreparationLock(opponent, circuit.Id) is null)?.Id;
             if (circuitId is null)
             {
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
         var work = ImGui.GetMainViewport().WorkSize;
         ImGui.SetNextWindowSize(new Vector2(Math.Min(760 * scale, work.X * 0.9f), Math.Min(760 * scale, work.Y * 0.85f)), ImGuiCond.Appearing);
         if (!BeginCenteredModal("Challenge preparation", ImGuiWindowFlags.None)) return;
-        var opponent = opponents.FirstOrDefault(entry => entry.Id == pveSetupOpponentId);
+        var opponent = PvePresentation.Find(opponents, pveSetupOpponentId);
         if (opponent is null || trainer is null) { ImGui.CloseCurrentPopup(); ImGui.EndPopup(); return; }
         ImGui.TextColored(CompanionMuted, "BATTLE PREPARATION");
         ImGui.TextColored(CompanionAccent, opponent.Name);
@@ -93,9 +93,9 @@ public sealed partial class MainWindow
         ImGui.TextColored(CompanionMuted, $"Lv. {opponent.RecommendedLevel} / Difficulty {opponent.Difficulty}/5 / IVs {opponent.DefaultIvs}/31");
         var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
         ImGui.TextColored(ExpBarBlue, $"¥ {opponent.RewardCurrency:N0} / {opponent.RewardExperience * multiplier:N0} party EXP{(multiplier > 1 ? " (x2)" : "")}");
-        DrawPveTypedTeam("ChallengeOpponentTeam", opponent.TeamSpecies.ToArray());
+        DrawPveTypedTeam("ChallengeOpponentTeam", opponent.TeamSpecies, opponent.Ace);
         ImGui.Separator();
-        var cleared = RegionalLeaguePresentation.Clears(trainer).Contains(opponent.Id);
+        var cleared = GetLeagueClears().Contains(opponent.Id);
         if (!cleared) pveChallengeIndex = 0;
         if (ImGui.BeginCombo("Mode", PveChallenges[pveChallengeIndex].Label))
         {

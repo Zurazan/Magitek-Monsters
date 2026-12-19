@@ -26,8 +26,6 @@ public sealed partial class MainWindow
         public Vector4 Selection { get; } = Color(info.Light ? "#37628b" : info.Accent);
         public Vector4 SelectedSlot { get; } = Color(info.Light ? "#c9dbeb" : "#40556d");
         public Vector4 Mark { get; } = Color(info.Light ? "#70480e" : "#ffe097");
-        public Vector4 Male { get; } = Color(info.Light ? "#244e78" : "#9bc5ff");
-        public Vector4 Female { get; } = Color(info.Light ? "#91315e" : "#ffadcc");
 
         private static Dictionary<string, BoxSkinArt> Load()
         {

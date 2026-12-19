@@ -27,7 +27,6 @@ public sealed partial class MainWindow
     private int doublesRequestTurn;
     private int doublesEditingSlot;
     private BattleMenu doublesMenu;
-    private bool doublesLogOpen;
     private readonly DoublesChoice[] doublesChoices = [new(), new()];
 
     private void ObserveDoublesRequest(BattleSnapshotDto current)
@@ -40,7 +39,7 @@ public sealed partial class MainWindow
             if (doublesRequest != stamp)
             {
                 doublesRequest = stamp;
-                doublesMenu = BattleMenu.Fight;
+                doublesMenu = BattleMenu.Command;
                 for (var slot = 0; slot < 2; slot++)
                 {
                     var active = request.Active?.ElementAtOrDefault(slot);
@@ -70,11 +69,11 @@ public sealed partial class MainWindow
         var active = request.Active?.ElementAtOrDefault(slot);
         if (doublesMenu == BattleMenu.Bag && CanOpenDoublesBag(current, active, slot, pvp))
         {
-            if (DrawAccentSmallButton($"< {DoublesSlotName(current, slot)}'s actions", CompanionAccent)) { doublesMenu = BattleMenu.Fight; return; }
+            if (DrawAccentSmallButton($"< {DoublesSlotName(current, slot)}'s actions", CompanionAccent)) { doublesMenu = BattleMenu.Command; return; }
             DrawConsoleMedicine(current, roster, (command, label) =>
             {
                 doublesChoices[slot] = new() { Item = command, ItemLabel = label, Modifier = choice.Modifier };
-                doublesMenu = BattleMenu.Fight;
+                doublesMenu = BattleMenu.Command;
             });
             return;
         }
@@ -85,9 +84,18 @@ public sealed partial class MainWindow
         active = request.Active?.ElementAtOrDefault(slot);
         if (active is { PassRequired: false })
         {
-            DrawDoublesMenu(current, active, roster, slot, pvp);
-            if (doublesMenu == BattleMenu.Switch) DrawDoublesBench(roster, slot, false, false);
-            else if (doublesMenu == BattleMenu.Fight) DrawDoublesMoves(active, choice);
+            if (doublesMenu == BattleMenu.Command)
+            {
+                var height = ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeight() - 8 * CompanionScale;
+                doublesMenu = DrawCommandHome(current, pvp, slot, roster, CanSwitchDoubles(active, roster, slot),
+                    CanOpenDoublesBag(current, active, slot, pvp), Math.Max(1, height));
+            }
+            else
+            {
+                DrawDoublesMenu(current, active, roster, slot, pvp);
+                if (doublesMenu == BattleMenu.Switch) DrawDoublesBench(roster, slot, false, false);
+                else if (doublesMenu == BattleMenu.Fight) DrawDoublesMoves(active, choice);
+            }
         }
         ConfirmDoublesChoices(current, pvp, 0, roster);
     }
@@ -109,7 +117,7 @@ public sealed partial class MainWindow
             if (DrawPveCardSurface("PlanSlot", 2 * line + 8 * scale, focused, out var min, out var max, out var after, !choice.Pass) && !focused)
             {
                 doublesEditingSlot = slot;
-                doublesMenu = choice.Switch > 0 ? BattleMenu.Switch : BattleMenu.Fight;
+                doublesMenu = choice.Switch > 0 ? BattleMenu.Switch : choice.Move >= 0 ? BattleMenu.Fight : BattleMenu.Command;
             }
             var hovered = ImGui.IsItemHovered();
             ImGui.SetCursorScreenPos(min + new Vector2(8, 3) * scale);
@@ -135,6 +143,7 @@ public sealed partial class MainWindow
             return $"Switch to {CleanIdent(replacement.Ident)}";
         if (active?.Moves.ElementAtOrDefault(choice.Move) is not { } move) return "Action needed";
         var name = BattleLayout.MoveLabel(DoublesPoweredMove(active, choice.Modifier, choice.Move)?.Move ?? move.Move).Name;
+        if (choice.Modifier == "terastallize" && move.TypeHints?.Terastallize?.SpreadFoes == true) return $"{name} / All foes";
         if (choice.Target != 0) return $"{name} → {DoublesTargetName(current, choice.Target)}";
         return DoublesTargets(active, choice).Count > 0 ? $"{name} / Choose target" : name;
     }
@@ -202,16 +211,20 @@ public sealed partial class MainWindow
             if (!eligible) continue;
             ImGui.TableNextColumn();
             var selected = choice.Switch == index + 1;
-            var label = $"{CleanIdent(candidate.Ident)} / {BattleBag.Health(candidate.Condition).Label}";
+            var hp = BattleBag.Health(candidate.Condition);
+            var name = CleanIdent(candidate.Ident);
             var reserved = doublesChoices[1 - slot].Switch == index + 1;
-            ImGui.BeginDisabled(reserved);
-            if (DrawAccentButton($"{label}##Replacement{index}", new Vector2(-1, 0), selected ? PokemonGreen : CompanionAccent))
+            var reason = reserved ? "Chosen for the other slot" : "";
+            var width = ImGui.GetContentRegionAvail().X;
+            var height = columns == 2 ? 46 * CompanionScale : ImGui.GetFrameHeight();
+            if (DrawBattleTrayCard($"Replacement{index}", name, reserved ? reason : hp.Label, width, height, selected, reason,
+                out var hovered, candidate.Details.Split(',')[0], true, hp.Ratio,
+                candidate.Details.Contains(", shiny", StringComparison.OrdinalIgnoreCase), accent: selected ? PokemonGreen : CompanionAccent,
+                gender: GenderFromDetails(candidate.Details)))
             {
                 doublesChoices[slot] = new() { Switch = index + 1, Modifier = choice.Modifier };
             }
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip(reserved ? $"{label}\nSelected for the other slot." : label);
-            ImGui.EndDisabled();
+            if (hovered) ImGui.SetTooltip(reserved ? $"{name} / {hp.Label}\n{reason}" : $"{name} / {hp.Label}");
         }
         if (canPass)
         {
@@ -226,25 +239,40 @@ public sealed partial class MainWindow
         !pvp && active is { CanUseBag: true, PassRequired: false } && doublesChoices[1 - slot].Item is null
         && (current.Rules?.BagLimit is not int limit || current.BagActionsUsed < limit);
 
+    private bool CanSwitchDoubles(BattleActiveDto active, List<BattleSidePokemonDto> roster, int slot) =>
+        !active.Trapped && roster.Where((candidate, index) => doublesChoices[1 - slot].Switch != index + 1)
+            .Any(candidate => BattleLayout.CanSwitch(candidate, false, false, false));
+
     private void DrawDoublesMenu(BattleSnapshotDto current, BattleActiveDto active, List<BattleSidePokemonDto> roster, int slot, bool pvp)
     {
-        var modifiers = active.CanMegaEvo || active.CanUltraBurst || !string.IsNullOrWhiteSpace(active.CanTerastallize)
-            || active.CanZMove?.Any(move => move is not null) == true || active.MaxMoves is not null;
-        var otherSwitch = doublesChoices[1 - slot].Switch;
-        var canSwitch = !active.Trapped && roster.Where((candidate, index) => otherSwitch != index + 1)
-            .Any(candidate => BattleLayout.CanSwitch(candidate, false, false, false));
+        var modifiers = BattleModifiers(active, active.MaxMoves is not null);
+        var dynamaxed = active is { CanDynamax: false, MaxMoves: not null };
+        var showModifiers = dynamaxed || modifiers.Count > 0;
+        var canSwitch = CanSwitchDoubles(active, roster, slot);
         if (!canSwitch && doublesMenu == BattleMenu.Switch) doublesMenu = BattleMenu.Fight;
-        if (!ImGui.BeginTable("DoublesMenu", (pvp ? 2 : 3) + (modifiers ? 1 : 0), ImGuiTableFlags.SizingStretchSame)) return;
-        DrawMenu(BattleMenu.Fight, "Fight", CompanionAccent, true);
-        DrawMenu(BattleMenu.Switch, "Switch", PokemonOrange, canSwitch,
+        var actions = pvp ? 2 : 3;
+        if (!ImGui.BeginTable("DoublesMenu", actions + (showModifiers ? 1 : 0), ImGuiTableFlags.SizingStretchSame)) return;
+        if (showModifiers)
+        {
+            for (var i = 0; i < actions; i++) ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch, 1);
+            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch, Math.Max(1, modifiers.Count));
+        }
+        DrawMenu(BattleMenu.Command, "< Back", CompanionAccent, true);
+        if (doublesMenu == BattleMenu.Switch) DrawMenu(BattleMenu.Fight, "Fight", CompanionAccent, true);
+        else DrawMenu(BattleMenu.Switch, "Switch", PokemonOrange, canSwitch,
             active.Trapped ? "This Pokémon is trapped." : "No available Pokémon on the bench.");
         if (!pvp) DrawMenu(BattleMenu.Bag, "Bag", PokemonGreen, CanOpenDoublesBag(current, active, slot, pvp),
             doublesChoices[1 - slot].Item is not null ? "The other slot already chose a Bag item." : "Bag items are unavailable for this action.");
-        if (modifiers)
+        if (showModifiers)
         {
             ImGui.TableNextColumn();
             ImGui.BeginDisabled(doublesMenu != BattleMenu.Fight);
-            DrawDoublesModifier(slot, active);
+            if (dynamaxed)
+            {
+                doublesChoices[slot].Modifier = "dynamax";
+                DrawClippedText("Dynamaxed", ImGui.GetContentRegionAvail().X, PokemonYellow);
+            }
+            else DrawDoublesModifier(slot, modifiers);
             ImGui.EndDisabled();
         }
         ImGui.EndTable();
@@ -280,7 +308,7 @@ public sealed partial class MainWindow
                     choice.Switch = 0;
                     choice.Item = choice.ItemLabel = null;
                     var targets = DoublesTargets(active, choice);
-                    choice.Target = targets.Count == 1 ? targets[0] : 0;
+                    choice.Target = BattleLayout.DefaultDoublesTarget(targets, active.CommandingTargets);
                 }
                 ImGui.EndDisabled();
             }
@@ -296,20 +324,19 @@ public sealed partial class MainWindow
         return active is { PassRequired: false } ? DoublesTargets(active, doublesChoices[doublesEditingSlot]) : [];
     }
 
-    private void DrawDoublesTarget(BattleSnapshotDto current, int location)
+    private void DrawDoublesTarget(BattleSnapshotDto current, int location, Vector2 min, Vector2 max)
     {
         var scale = CompanionScale;
         var choice = doublesChoices[doublesEditingSlot];
         var active = current.Request!.Active![doublesEditingSlot];
-        var (min, max) = (ImGui.GetWindowPos(), ImGui.GetWindowPos() + ImGui.GetWindowSize());
         var draw = ImGui.GetWindowDrawList();
         var hitMin = Vector2.Max(min + new Vector2(2 * scale), draw.GetClipRectMin());
-        var contentMax = min + ImGui.GetWindowContentRegionMax() - new Vector2(scale);
-        var hitMax = Vector2.Min(contentMax, draw.GetClipRectMax());
+        var hitMax = Vector2.Min(max - new Vector2(2 * scale), draw.GetClipRectMax());
         if (hitMax.X <= hitMin.X || hitMax.Y <= hitMin.Y) return;
         var after = ImGui.GetCursorScreenPos();
         ImGui.SetCursorScreenPos(hitMin);
-        if (ImGui.InvisibleButton("DoublesTarget", hitMax - hitMin)) choice.Target = location;
+        var hidden = active.CommandingTargets?.Contains(location) == true;
+        if (ImGui.InvisibleButton($"DoublesTarget{location}", hitMax - hitMin)) choice.Target = location;
         var hovered = ImGui.IsItemHovered();
         if (hovered)
         {
@@ -317,43 +344,31 @@ public sealed partial class MainWindow
             var powered = DoublesPoweredMove(active, choice.Modifier, choice.Move);
             var move = active.Moves[choice.Move];
             var label = $"Target {DoublesTargetName(current, location)}";
+            if (hidden) label += "\nCommander is active. Attacks will miss while Tatsugiri is inside Dondozo.";
             var hints = powered?.TypeHints ?? move.TypeHints;
-            var preview = plugin.Configuration.MoveTypeHintsEnabled ? BattleTypeHints.Preview(hints, powered is null ? choice.Modifier : "", location) : null;
+            var preview = !hidden && plugin.Configuration.MoveTypeHintsEnabled ? BattleTypeHints.Preview(hints, powered is null ? choice.Modifier : "", location) : null;
             ImGui.SetTooltip(preview is null ? label : $"{label}\n{preview.Description}");
         }
         var selected = choice.Target == location;
-        var border = selected ? PokemonGreen : PokemonOrange;
+        var border = selected ? PokemonGreen : hidden ? CompanionMuted : PokemonOrange;
+        if (hidden)
+        {
+            draw.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0, 0, 0, .45f)), 4 * scale);
+            const string text = "Commander";
+            draw.AddText((min + max - ImGui.CalcTextSize(text)) / 2, ImGui.GetColorU32(Vector4.One), text);
+        }
         draw.AddRect(min + new Vector2(scale), max - new Vector2(scale), ImGui.GetColorU32(border), 4 * scale, ImDrawFlags.None, (hovered || selected ? 2 : 1) * scale);
         ImGui.SetCursorScreenPos(after);
     }
 
-    private void DrawDoublesModifier(int slot, BattleActiveDto active)
+    private void DrawDoublesModifier(int slot, List<(string Id, string Label)> modifiers)
     {
         var choice = doublesChoices[slot];
-        var modifiers = new List<(string Id, string Label)> { (string.Empty, "Normal") };
-        if (active is { CanDynamax: false, MaxMoves: not null })
-        {
-            choice.Modifier = "dynamax";
-            DrawClippedText("Dynamaxed", ImGui.GetContentRegionAvail().X, PokemonYellow);
-            return;
-        }
-        if (active.CanMegaEvo) modifiers.Add(("mega", "Mega Evolve"));
-        if (active.CanUltraBurst) modifiers.Add(("ultra", "Ultra Burst"));
-        if (!string.IsNullOrWhiteSpace(active.CanTerastallize)) modifiers.Add(("terastallize", $"Tera: {active.CanTerastallize}"));
-        if (active.CanZMove?.Any(move => move is not null) == true) modifiers.Add(("zmove", "Z-Move"));
-        if (active.CanDynamax && active.MaxMoves is not null) modifiers.Add(("dynamax", "Dynamax"));
-        if (!modifiers.Any(modifier => modifier.Id == choice.Modifier)) choice.Modifier = string.Empty;
-        ImGui.SetNextItemWidth(-1);
-        if (!ImGui.BeginCombo("##SlotModifier", modifiers.First(modifier => modifier.Id == choice.Modifier).Label)) return;
-        foreach (var modifier in modifiers)
-            if (ImGui.Selectable(modifier.Label, choice.Modifier == modifier.Id))
-            {
-                if (choice.Modifier == modifier.Id) continue;
-                choice.Modifier = modifier.Id; choice.Move = -1; choice.Target = 0;
-                if (modifier.Id.Length > 0 && doublesChoices[1 - slot].Modifier == modifier.Id)
-                { doublesChoices[1 - slot].Modifier = string.Empty; doublesChoices[1 - slot].Move = -1; doublesChoices[1 - slot].Target = 0; }
-            }
-        ImGui.EndCombo();
+        var modifier = DrawModifierButtons(modifiers, choice.Modifier, ImGui.GetContentRegionAvail().X);
+        if (choice.Modifier == modifier) return;
+        choice.Modifier = modifier; choice.Move = -1; choice.Target = 0;
+        if (modifier.Length > 0 && doublesChoices[1 - slot].Modifier == modifier)
+        { doublesChoices[1 - slot].Modifier = string.Empty; doublesChoices[1 - slot].Move = -1; doublesChoices[1 - slot].Target = 0; }
     }
 
     private static BattleZMoveDto? DoublesPoweredMove(BattleActiveDto active, string modifier, int move) => modifier switch
@@ -364,6 +379,7 @@ public sealed partial class MainWindow
     };
 
     private static IReadOnlyList<int> DoublesTargets(BattleActiveDto active, DoublesChoice choice) =>
+        choice.Modifier == "terastallize" && active.Moves.ElementAtOrDefault(choice.Move)?.TypeHints?.Terastallize?.SpreadFoes == true ? [] :
         DoublesPoweredMove(active, choice.Modifier, choice.Move)?.LegalTargets ?? active.Moves.ElementAtOrDefault(choice.Move)?.LegalTargets ?? [];
 
     private static string? DoublesCommand(BattleActiveDto? active, DoublesChoice choice) =>

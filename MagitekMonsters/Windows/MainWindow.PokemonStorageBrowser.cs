@@ -17,6 +17,14 @@ public sealed partial class MainWindow
         private static readonly PokemonDto?[] EmptySlots = new PokemonDto?[StorageLimits.BoxCapacity];
         private readonly ConditionalWeakTable<List<PokemonDto>, PokemonDto?[]> boxSlots = new();
         private readonly Dictionary<string, PokemonDto> boxedById;
+        private readonly Dictionary<string, List<PokemonDto>> fusionPartners = new(StringComparer.Ordinal);
+        public List<PokemonDto> FusionPartners(string species)
+        {
+            if (!fusionPartners.TryGetValue(species, out var partners))
+                fusionPartners[species] = partners = Owner.Storage.Where(p => p.DisplaySpecies == species
+                    && p.FusionHostId.Length == 0 && p.Fusion is null).ToList();
+            return partners;
+        }
         private Dictionary<string, int> partyVariants;
         public TrainerSnapshotDto Owner { get; private set; }
         public Dictionary<string, int> Duplicates { get; }
@@ -56,7 +64,17 @@ public sealed partial class MainWindow
             if (delta is null || Owner.RosterCache?.StorageVersion != delta.BaseVersion) return false;
             var affected = new HashSet<int>();
             if (delta.UpdatedPokemon is { } edits)
-                foreach (var pokemon in edits) affected.Add(pokemon.BoxNumber);
+                foreach (var pokemon in edits)
+                {
+                    if (!boxedById.TryGetValue(pokemon.Id, out var before)) return false;
+                    if (before.Appearance != pokemon.Appearance)
+                    {
+                        ChangeCount(Duplicates, StorageBrowser.Variant(before), -1);
+                        ChangeCount(Duplicates, StorageBrowser.Variant(pokemon), 1);
+                        DuplicateRevision++;
+                    }
+                    affected.Add(pokemon.BoxNumber);
+                }
             if (delta.AddedPokemon is { } added)
                 foreach (var pokemon in added) affected.Add(pokemon.BoxNumber);
             if (delta.RemovedPokemonIds is { } removed)
@@ -89,6 +107,7 @@ public sealed partial class MainWindow
                 Boxes[box] = boxContents;
                 foreach (var pokemon in boxContents) boxedById[pokemon.Id] = pokemon;
             }
+            fusionPartners.Clear();
             UpdateOwner(owner);
             return true;
         }
@@ -137,13 +156,14 @@ public sealed partial class MainWindow
     }
 
     private sealed partial class PokemonStorageBrowser(
-        Action<string, bool, Vector2, Vector2> drawIcon,
+        Action<PokemonDto, Vector2, Vector2> drawIcon,
         Action<PokemonDto> drawDetails,
         Func<string, (int Moves, int Evolutions)> getAlerts,
         Func<string?> editRestriction,
         bool compact)
     {
-        private Action<string, bool, Vector2, Vector2> DrawIcon { get; } = drawIcon;
+        private Action<PokemonDto, Vector2, Vector2> DrawIcon { get; } = drawIcon;
+        public Func<string, string> ItemLabel { get; init; } = id => id;
         private Func<string, (int Moves, int Evolutions)> GetAlerts { get; } = getAlerts;
         private Func<string?> EditRestrictionMessage { get; } = editRestriction;
         private bool Compact { get; } = compact;

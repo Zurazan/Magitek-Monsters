@@ -58,8 +58,14 @@ public static class BattleBag
         _ => ""
     };
 
+    private static BattleHealth Health(BattleSidePokemonDto pokemon)
+    {
+        var health = Health(pokemon.Condition);
+        return pokemon.Confused && !health.Fainted && health.Status.Length == 0 ? health with { Status = "Confusion" } : health;
+    }
+
     public static string Reason(ShopItemDto item, BattleSidePokemonDto pokemon)
-        => Reason(item, Health(pokemon.Condition), pokemon.PpMoves);
+        => Reason(item, Health(pokemon), pokemon.PpMoves);
 
     public static BattleHealth Health(LeagueVitalDto pokemon) => new(pokemon.Hp, pokemon.MaxHp, pokemon.Status, pokemon.Hp == 0);
 
@@ -85,7 +91,7 @@ public static class BattleBag
     }
 
     public static string Preview(ShopItemDto item, BattleSidePokemonDto pokemon, int moveSlot)
-        => Preview(item, Health(pokemon.Condition), pokemon.PpMoves, moveSlot);
+        => Preview(item, Health(pokemon), pokemon.PpMoves, moveSlot);
 
     public static string Preview(ShopItemDto item, LeagueVitalDto pokemon, string moveId)
         => Preview(item, Health(pokemon), pokemon.Moves, pokemon.Moves.FindIndex(move => move.Id == moveId));

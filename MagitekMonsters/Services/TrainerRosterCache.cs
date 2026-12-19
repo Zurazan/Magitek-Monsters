@@ -11,7 +11,7 @@ public sealed class TrainerRosterCache
 {
     internal sealed record Entry(string Owner, string StorageVersion, string OptionsVersion, List<PokemonDto> Storage,
         List<EvolutionOptionDto> Evolutions, List<FormOptionDto> Forms, List<FusionOptionDto> Fusions,
-        TrainerOptionGroupsDto? OptionGroups, HashSet<string>? PartyIds);
+        TrainerOptionGroupsDto? OptionGroups, HashSet<string>? PartyIds, GiftInboxDto Gifts);
     private sealed record OptionGroupUpdate(TrainerOptionGroupsDto Groups, HashSet<string> Party, HashSet<string>? PreviousParty,
         HashSet<string>? Incoming, HashSet<string>? Removed);
     public sealed class Request
@@ -25,6 +25,8 @@ public sealed class TrainerRosterCache
             headers.TryAddWithoutValidation(ProtocolInfo.PartyOptionsVersionHeader, Basis?.OptionGroups?.PartyVersion ?? "0");
             headers.TryAddWithoutValidation(ProtocolInfo.BoxedOptionsVersionHeader, Basis?.OptionGroups?.BoxedVersion ?? "0");
             if (Basis is not { } entry) return;
+            if (entry.Gifts.Version is { Length: 64 } version && version.All(Uri.IsHexDigit))
+                headers.TryAddWithoutValidation(ProtocolInfo.GiftsVersionHeader, version);
             headers.TryAddWithoutValidation(ProtocolInfo.StorageVersionHeader, entry.StorageVersion);
             headers.TryAddWithoutValidation(ProtocolInfo.OptionsVersionHeader, entry.OptionsVersion);
             if (storageDeltaVersion is not null)
@@ -56,6 +58,13 @@ public sealed class TrainerRosterCache
 
     public void Complete(Request request, TrainerSnapshotDto snapshot)
     {
+        if (snapshot.Gifts.Unchanged)
+        {
+            if (request.Basis is not { } cached || cached.Owner != snapshot.User.Id
+                || cached.Gifts.Version is not { Length: 64 } version || version != snapshot.Gifts.Version)
+                throw new TrainerRosterCacheException();
+            snapshot.Gifts = cached.Gifts;
+        }
         var metadata = snapshot.RosterCache;
         if (metadata is null)
         {
@@ -93,10 +102,10 @@ public sealed class TrainerRosterCache
         {
             if (metadata.OptionsIncluded || basis?.Owner != snapshot.User.Id || basis.OptionsVersion != optionsBase
                 || metadata.OptionsVersion == optionsBase || metadata.StorageDelta is not { } membership
-                || membership.AddedPokemon is null && membership.RemovedPokemonIds is null || snapshot.Party is null)
+                || membership.AddedPokemon is null && membership.RemovedPokemonIds is null && membership.UpdatedPokemon is null || snapshot.Party is null)
                 throw new TrainerRosterCacheException();
-            var incoming = membership.AddedPokemon?.Select(pokemon => pokemon.Id).ToHashSet(StringComparer.Ordinal);
-            var removed = membership.RemovedPokemonIds is { } ids ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
+            var incoming = (membership.AddedPokemon ?? membership.UpdatedPokemon)?.Select(pokemon => pokemon.Id).ToHashSet(StringComparer.Ordinal);
+            var removed = membership.UpdatedPokemon is not null ? incoming : membership.RemovedPokemonIds?.ToHashSet(StringComparer.Ordinal);
             var party = new HashSet<string>(snapshot.Party.ConvertAll(pokemon => pokemon.Id), StringComparer.Ordinal);
             snapshot.EvolutionOptions = ApplyOptions(basis.Evolutions, snapshot.EvolutionOptions, incoming, removed, party, static option => option.PokemonId);
             snapshot.FormOptions = ApplyOptions(basis.Forms, snapshot.FormOptions, incoming, removed, party, static option => option.PokemonId);
@@ -113,7 +122,7 @@ public sealed class TrainerRosterCache
         {
             if (request.Generation != generation || request.Sequence < accepted) return;
             current = new(snapshot.User.Id, metadata.StorageVersion, metadata.OptionsVersion, snapshot.Storage,
-                snapshot.EvolutionOptions, snapshot.FormOptions, snapshot.FusionOptions, metadata.OptionGroups, partyIds);
+                snapshot.EvolutionOptions, snapshot.FormOptions, snapshot.FusionOptions, metadata.OptionGroups, partyIds, snapshot.Gifts);
             accepted = request.Sequence;
         }
     }
@@ -134,10 +143,10 @@ public sealed class TrainerRosterCache
         if (boxedBase is not null)
         {
             if (groups.BoxedIncluded || boxedBase == groups.BoxedVersion || metadata.StorageDelta is not { } membership
-                || membership.AddedPokemon is null && membership.RemovedPokemonIds is null)
+                || membership.AddedPokemon is null && membership.RemovedPokemonIds is null && membership.UpdatedPokemon is null)
                 throw new TrainerRosterCacheException();
-            incoming = membership.AddedPokemon?.Select(pokemon => pokemon.Id).ToHashSet(StringComparer.Ordinal);
-            if (membership.RemovedPokemonIds is { } ids) removed = new(ids, StringComparer.Ordinal);
+            incoming = (membership.AddedPokemon ?? membership.UpdatedPokemon)?.Select(pokemon => pokemon.Id).ToHashSet(StringComparer.Ordinal);
+            removed = membership.UpdatedPokemon is not null ? incoming : membership.RemovedPokemonIds?.ToHashSet(StringComparer.Ordinal);
         }
         var party = new HashSet<string>(snapshot.Party.ConvertAll(pokemon => pokemon.Id), StringComparer.Ordinal);
         return new(groups, party, basis?.PartyIds, incoming, removed);
@@ -263,7 +272,7 @@ public sealed class TrainerRosterCache
             if (index < 0) throw new TrainerRosterCacheException();
             var before = storage[index];
             if (!ReferenceEquals(before, updated[index]) || before.Id != pokemon.Id || before.PartySlot is not null
-                || before.Appearance != pokemon.Appearance || before.Shiny != pokemon.Shiny
+                || before.Shiny != pokemon.Shiny
                 || before.TradeLockId != pokemon.TradeLockId || before.FusionHostId != pokemon.FusionHostId)
                 throw new TrainerRosterCacheException();
             updated[index] = pokemon;

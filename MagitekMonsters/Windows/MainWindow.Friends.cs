@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Contracts;
@@ -16,9 +17,12 @@ public sealed partial class MainWindow
     private FriendInboxDto? friendInbox;
     private FriendEntryDto? selectedFriend;
     private volatile bool friendsRefreshRequested = true;
+    private int friendPresenceChanged;
     private DateTimeOffset nextFriendsPollAt;
+    private DateTimeOffset friendSearchAt, friendPickerSearchAt;
     private string friendSearch = "", friendAddCode = "", friendPickerSearch = "";
     private string? friendPickerPurpose;
+    private string noteOwner = "", noteTarget = "", noteDraft = "";
     private bool openFriendPicker;
     private int friendsTab;
     private (string InviteId, string Message)? denInviteError;
@@ -30,49 +34,79 @@ public sealed partial class MainWindow
 
     private void ResetFriends()
     {
+        noteOwner = noteTarget = noteDraft = "";
         friendPages.Clear(); friendInbox = null; selectedFriend = null;
+        Interlocked.Exchange(ref friendPresenceChanged, 0);
         friendsRefreshRequested = true; nextFriendsPollAt = DateTimeOffset.MinValue;
         friendSearch = friendAddCode = friendPickerSearch = ""; friendsTab = 0;
+        friendSearchAt = friendPickerSearchAt = default;
         denInviteError = null; denInvitePicker = null;
         friendPickerPurpose = null; openFriendPicker = false; friendConfirmation = null; openFriendConfirmation = false;
         searchFriendGroups.Clear();
     }
+    private bool ShouldRefreshFriendInbox(DateTimeOffset now) =>
+        now >= friendInboxRetryAfter && (friendsRefreshRequested || now >= nextFriendsPollAt);
+
+    private bool ShouldRefreshFriends(DateTimeOffset now) =>
+        plugin.Connection.State == ServerConnectionState.Connected && (ShouldRefreshFriendInbox(now)
+            || now >= friendsRetryAfter && (Volatile.Read(ref friendPresenceChanged) != 0 || friendPages.HasPending));
+
     private void BackgroundFriends()
     {
-        var refresh = friendsRefreshRequested || DateTimeOffset.UtcNow >= nextFriendsPollAt;
-        if (refresh) { friendsRefreshRequested = false; friendPages.Clear(); }
+        if (Interlocked.Exchange(ref friendPresenceChanged, 0) != 0) friendPages.Invalidate();
+        var now = DateTimeOffset.UtcNow;
+        var refresh = ShouldRefreshFriendInbox(now);
+        if (!refresh && now < friendsRetryAfter) return;
+        if (refresh) friendsRefreshRequested = false;
         var selected = selectedFriend?.UserId;
         var selectedGroup = selectedFriendGroup;
         var generation = friendPages.Generation;
         var read = refresh ? null : friendPages.Take();
         if (!refresh && read is null) return;
-        nextFriendsPollAt = DateTimeOffset.UtcNow.AddSeconds(60);
+        if (refresh) nextFriendsPollAt = now.AddSeconds(60);
         RunBackground(async token =>
         {
             if (refresh)
             {
-                var incoming = await InSession(plugin.Api.GetFriends("incoming", "", 0, selected, token));
-                var dens = incoming.Counts.DenInvites > 0 ? await InSession(plugin.Api.GetFriends("dens", "", 0, selected, token)) : null;
+                var inbox = await InSession(plugin.Api.GetFriendInbox(token));
                 return () =>
                 {
                     if (friendPages.Generation != generation) return;
-                    friendInbox = new(incoming.Counts.Incoming, incoming.Entries, dens?.Total ?? 0, dens?.Entries ?? []);
-                    RefreshSelectedFriend(incoming, selected, selectedGroup);
-                    friendPages.Apply(new(generation, new("incoming", "", 0)), incoming);
-                    if (dens is not null) { RefreshSelectedFriend(dens, selected, selectedGroup); friendPages.Apply(new(generation, new("dens", "", 0)), dens); }
+                    friendInbox = inbox;
+                    friendPages.Invalidate();
+                    if (selectedGroup is "incoming" or "dens")
+                    {
+                        var invites = selectedGroup == "dens";
+                        RefreshSelectedFriend(new FriendPageDto { Group = selectedGroup,
+                            Total = invites ? inbox.DenCount : inbox.IncomingCount,
+                            Entries = (invites ? inbox.Dens : inbox.Incoming).ToList() }, selected, selectedGroup);
+                    }
                 };
             }
             var request = read!.Value;
-            var page = await InSession(plugin.Api.GetFriends(request.Key.Group, request.Key.Search, request.Key.Offset, selected, token));
+            var page = await InSession(plugin.Api.GetFriends(request.Key.Group, request.Key.Search, request.Key.Offset,
+                selectedGroup is "online" or "offline" or "notmutual" ? selected : null, token));
             return () => { if (friendPages.Apply(request, page)) RefreshSelectedFriend(page, selected, selectedGroup); };
-        }, () => { if (read is { } request) friendPages.Retry(request); else friendsRefreshRequested = true; }, deferLiveUpdates: false);
+        }, () =>
+        {
+            if (read is { } request) friendPages.Retry(request);
+            else friendsRefreshRequested = true;
+        }, until =>
+        {
+            if (refresh) ExtendRetry(ref friendInboxRetryAfter, until);
+            else ExtendRetry(ref friendsRetryAfter, until);
+        }, deferLiveUpdates: false);
     }
     private void RefreshSelectedFriend(FriendPageDto page, string? requested, string group)
     {
         if (selectedFriend is null || selectedFriend.UserId != requested || selectedFriendGroup != group) return;
         if (selectedFriendGroup is "online" or "offline" or "notmutual") selectedFriend = page.Selected;
         else if (page.Group == selectedFriendGroup)
-            selectedFriend = page.Entries.FirstOrDefault(entry => entry.UserId == selectedFriend.UserId && entry.RequestId == selectedFriend.RequestId);
+        {
+            var match = page.Entries.FirstOrDefault(entry => entry.UserId == selectedFriend.UserId && entry.RequestId == selectedFriend.RequestId);
+            if (match is not null || page.Offset == 0 && page.Entries.Count == page.Total || selectedFriend.ExpiresAt <= ServerNow)
+                selectedFriend = match;
+        }
     }
     private void ChangeFriend(Func<Task<FriendMutationDto>> action, string progress)
     {
@@ -104,7 +138,7 @@ public sealed partial class MainWindow
         if (friendsTab == 0)
         {
             ImGui.SetNextItemWidth(-1);
-            if (ImGui.InputTextWithHint("##FriendSearch", "Search name, UID or vanity code", ref friendSearch, 80)) searchFriendGroups.Clear();
+            if (EditFriendSearch("##FriendSearch", "Search UID or vanity code", ref friendSearch, ref friendSearchAt)) searchFriendGroups.Clear();
         }
         var available = ImGui.GetContentRegionAvail();
         var listWidth = Math.Max(160 * CompanionScale, available.X * 0.51f);
@@ -128,6 +162,15 @@ public sealed partial class MainWindow
         DrawFriendConfirmation();
         DrawStoragePicker(ref denInvitePicker, "Join invited den");
     }
+    private bool EditFriendSearch(string id, string hint, ref string search, ref DateTimeOffset due)
+    {
+        var before = search;
+        if (!ImGui.InputTextWithHint(id, hint, ref search, 80)) return false;
+        friendPages.DiscardSearch(before);
+        due = string.IsNullOrWhiteSpace(search) ? default : DateTimeOffset.UtcNow.AddMilliseconds(180);
+        return true;
+    }
+
     private bool FriendGroupOpen(string group, string search)
     {
         if (search.Trim().Length > 0) return !searchFriendGroups.TryGetValue(group, out var open) || open;
@@ -136,7 +179,7 @@ public sealed partial class MainWindow
     }
     private void DrawFriendGroup(string group, string label, string search, bool remember)
     {
-        var counts = friendPages.Counts(search);
+        var counts = remember && DateTimeOffset.UtcNow < friendSearchAt ? null : friendPages.Counts(search);
         var count = counts?.Group(group) ?? 0;
         var before = remember ? FriendGroupOpen(group, search) : !searchFriendGroups.TryGetValue("requests:" + group, out var stored) || stored;
         ImGui.SetNextItemOpen(before, ImGuiCond.Always);
@@ -177,16 +220,19 @@ public sealed partial class MainWindow
             ImGui.EndDisabled();
             var after = ImGui.GetCursorScreenPos();
             ImGui.SetCursorScreenPos(min + new Vector2(9, 5) * CompanionScale);
-            DrawClippedText(entry?.Name ?? "Loading...", Math.Max(1, width - 18 * CompanionScale), entry?.Online == true ? PokemonGreen : CompanionAccent);
+            var note = entry is null ? "" : FriendNote(entry);
+            DrawClippedText(note.Length > 0 ? note : entry?.Name ?? "Loading...", Math.Max(1, width - 18 * CompanionScale), entry?.Online == true ? PokemonGreen : CompanionAccent);
             ImGui.SetCursorScreenPos(min + new Vector2(9 * CompanionScale, height / 2));
+            var suffix = entry is null || entry.Name == entry.TrainerUid && note.Length == 0 ? "" : " / " + entry.TrainerUid;
             var text = entry is null ? "" : group switch
             {
-                "incoming" => "Wants to be friends / " + entry.TrainerUid,
-                "outgoing" => "Awaiting acceptance / " + entry.TrainerUid,
+                "incoming" => "Wants to be friends" + suffix,
+                "outgoing" => "Awaiting acceptance" + suffix,
                 "dens" => $"{entry.DenSpecies} / {entry.Stars} stars",
-                "blocked" => "Blocked / " + entry.TrainerUid,
-                _ => (entry.Online == true ? "Online" : entry.Mutual ? "Offline" : entry.Pending ? "Request sent" : "Not mutual") + " / " + entry.TrainerUid
+                "blocked" => "Blocked" + suffix,
+                _ => (entry.Online == true ? "Online" : entry.Mutual ? "Offline" : entry.Pending ? "Request sent" : "Not mutual") + suffix
             };
+            if (entry is not null && entry.VanityCode.Length > 0 && note.Length > 0) text = entry.VanityCode + " / " + text;
             DrawClippedText(text, Math.Max(1, width - 18 * CompanionScale), CompanionMuted);
             ImGui.SetCursorScreenPos(after);
             if (clicked && entry is not null) { if (picker) PickFriend(entry); else { selectedFriend = entry; selectedFriendGroup = group; } }
@@ -196,12 +242,49 @@ public sealed partial class MainWindow
         ImGui.PopStyleVar();
     }
     private string selectedFriendGroup = "online";
+    private string FriendNote(FriendEntryDto friend)
+    {
+        if (trainer is null || plugin.Configuration.FriendNotes?.TryGetValue(trainer.User.Id, out var notes) != true) return "";
+        return notes?.GetValueOrDefault(friend.UserId) ?? "";
+    }
+
+    private void DrawFriendNote(FriendEntryDto friend)
+    {
+        if (trainer is null) return;
+        var owner = trainer.User.Id;
+        var saved = FriendNote(friend);
+        if (noteOwner != owner || noteTarget != friend.UserId)
+        {
+            noteOwner = owner;
+            noteTarget = friend.UserId;
+            noteDraft = saved;
+        }
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##LocalFriendNote", "Private note on this device", ref noteDraft, 100);
+        var next = noteDraft.Trim();
+        if (next != saved && ImGui.SmallButton(next.Length == 0 ? "Delete note" : "Save note"))
+        {
+            var all = plugin.Configuration.FriendNotes ??= new();
+            if (!all.TryGetValue(owner, out var notes)) all[owner] = notes = new();
+            if (next.Length == 0) notes.Remove(friend.UserId);
+            else notes[friend.UserId] = next;
+            noteDraft = next;
+            plugin.Configuration.Save();
+        }
+    }
+
     private void DrawFriendDetails()
     {
         if (selectedFriend is not { } friend) { ImGui.TextWrapped("Select a trainer to view their details and invitations."); return; }
-        DrawClippedText(friend.Name, ImGui.GetContentRegionAvail().X, CompanionAccent); DrawCopyableTrainerId(friend.TrainerUid);
-        if (friend.VanityCode.Length > 0) ImGui.TextWrapped(friend.VanityCode);
-        ImGui.TextColored(friend.Online == true ? PokemonGreen : CompanionMuted, friend.Mutual ? friend.Online == true ? "Online / Mutual friends" : "Offline / Mutual friends" : selectedFriendGroup == "blocked" ? "Blocked" : "Not mutual / Presence private");
+        if (friend.VanityCode.Length > 0) DrawClippedText(friend.VanityCode, ImGui.GetContentRegionAvail().X, CompanionAccent);
+        DrawCopyableTrainerId(friend.TrainerUid);
+        if (selectedFriendGroup is "online" or "offline" or "notmutual" || FriendNote(friend).Length > 0) DrawFriendNote(friend);
+        if (selectedFriendGroup == "dens")
+        {
+            if (friend.ExpiresAt is { } expiry)
+                ImGui.TextColored(CompanionMuted, expiry > ServerNow ? $"Invitation expires in {Math.Max(1, (int)Math.Ceiling((expiry - ServerNow).TotalSeconds))}s" : "Invitation expired");
+        }
+        else ImGui.TextColored(friend.Online == true ? PokemonGreen : CompanionMuted, friend.Mutual ? friend.Online == true ? "Online / Mutual friends" : "Offline / Mutual friends" : selectedFriendGroup == "blocked" ? "Blocked" : "Not mutual / Presence private");
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
         ImGui.BeginDisabled(busy);
         if (selectedFriendGroup == "incoming")
@@ -269,7 +352,7 @@ public sealed partial class MainWindow
     }
     private void OpenFriendActivity(FriendEntryDto friend, string purpose)
     {
-        if (purpose == "battle") { mainSection = 4; onlineView = 2; onlineInvitationId = null; challengeTrainerId = friend.TrainerUid; serverPvpRefreshRequested = true; }
+        if (purpose == "battle") { CloseHall(); mainSection = 4; onlineView = 2; onlineInvitationId = null; challengeTrainerId = friend.TrainerUid; serverPvpRefreshRequested = true; }
         else { mainSection = 16; tradeTrainerCode = friend.TrainerUid; tradeRefreshRequested = true; }
     }
     private void SendFriendDen(FriendEntryDto friend)
@@ -284,22 +367,13 @@ public sealed partial class MainWindow
         denInviteError = null; denInvitePicker = null;
         Run(async () =>
         {
-            if (friend.ExpiresAt <= DateTimeOffset.UtcNow)
+            if (friend.ExpiresAt <= ServerNow)
             { ShowDenInviteError(id, "This den invitation expired."); return; }
-            var minimumLevel = 0;
-            if (friend.Stars > 0)
-            {
-                var board = await InSession(plugin.Api.GetRaids(disposeCancellation.Token));
-                var den = board.Dens.FirstOrDefault(den => den.Stars == friend.Stars);
-                if (den?.LockReason is { Length: > 0 } reason)
-                { ShowDenInviteError(id, reason); return; }
-                minimumLevel = den?.MinimumLevel ?? 0;
-            }
             FriendDenInviteDto invite;
             try { invite = await InSession(plugin.Api.ReviewDenInvitation(id)); }
-            catch (ApiException exception) when (exception.Code is "raid_locked" or "friend_request_not_found" or "raid_lobby_closed")
+            catch (ApiException exception) when (exception.Code is "raid_locked" or "friend_request_not_found" or "raid_lobby_closed" or "raid_full" or "friendship_required")
             { ShowDenInviteError(id, exception.Message); return; }
-            if (invite.ExpiresAt <= DateTimeOffset.UtcNow)
+            if (invite.ExpiresAt <= ServerNow)
             { ShowDenInviteError(id, "This den invitation expired."); return; }
             if (raidRoom is { Status: "lobby" or "active" } current)
             {
@@ -307,7 +381,7 @@ public sealed partial class MainWindow
                 ShowDenInviteError(id, "Leave your current den before joining another lobby.");
                 return;
             }
-            denInvitePicker = CreateStoragePicker(StoragePickerMode.Raid, raidRoom?.Id, SelectedRaidPokemon(), invite, minimumLevel);
+            denInvitePicker = CreateStoragePicker(StoragePickerMode.Raid, raidRoom?.Id, SelectedRaidPokemon(), invite, invite.MinimumLevel);
             SetStatus("Choose a Pokémon to join the den.", quiet: true);
         }, "Reviewing den invitation...");
     }
@@ -331,7 +405,7 @@ public sealed partial class MainWindow
         denInviteError = (id, message);
         SetStatus(message, isError: true, quiet: mainSection == 17 && friendsTab == 1 && selectedFriend?.RequestId == id);
     }
-    private void OpenFriendPicker(string purpose) { friendPickerPurpose = purpose; friendPickerSearch = ""; openFriendPicker = true; }
+    private void OpenFriendPicker(string purpose) { friendPickerPurpose = purpose; friendPickerSearch = ""; friendPickerSearchAt = default; openFriendPicker = true; }
     private bool CanPickFriend(FriendEntryDto friend) => friend.Mutual && friend.Online == true
         && (friendPickerPurpose != "den" || raidRoom is { Status: "lobby" } room && room.Players.Count < 4 && !room.Players.Any(player => player.TrainerId == friend.TrainerUid));
     private void PickFriend(FriendEntryDto friend)
@@ -349,8 +423,9 @@ public sealed partial class MainWindow
         if (!BeginCenteredModal("Choose a friend", ImGuiWindowFlags.NoResize)) return;
         if (friendPickerPurpose is null) { ImGui.CloseCurrentPopup(); ImGui.EndPopup(); return; }
         ImGui.TextWrapped("Choose an online mutual friend. Your selected team or trade offer stays unchanged.");
-        ImGui.SetNextItemWidth(-1); ImGui.InputTextWithHint("##PickerSearch", "Search friends", ref friendPickerSearch, 80);
-        var counts = friendPages.Counts(friendPickerSearch);
+        ImGui.SetNextItemWidth(-1);
+        EditFriendSearch("##PickerSearch", "Search friends", ref friendPickerSearch, ref friendPickerSearchAt);
+        var counts = DateTimeOffset.UtcNow < friendPickerSearchAt ? null : friendPages.Counts(friendPickerSearch);
         ImGui.BeginChild("FriendPickerList", new Vector2(0, -40 * CompanionScale), true);
         if (counts is null) ImGui.TextDisabled("Loading friends...");
         else if (counts.Online == 0) ImGui.TextWrapped("No online friends match your search.");

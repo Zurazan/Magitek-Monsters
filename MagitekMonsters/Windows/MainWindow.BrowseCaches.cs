@@ -8,12 +8,22 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private sealed record DexDirectory(List<PokedexEntryDto> Source, List<PokedexEntryDto> Entries, HashSet<string> Caught)
+    private sealed class DexDirectory(List<PokedexEntryDto> source, HashSet<string> caught)
     {
-        public bool Registered(PokedexEntryDto entry) => entry.Registered && Caught.Contains(entry.Species);
+        private readonly List<PokedexEntryDto> all = source.OrderBy(entry => entry.DexNumber).ToList();
+        public Dictionary<string, PokedexEntryDto> BySpecies { get; } = source.ToDictionary(entry => entry.Species, StringComparer.OrdinalIgnoreCase);
+        public List<PokedexEntryDto> Entries { get; private set; } = [];
+        public bool Registered(PokedexEntryDto entry) => entry.Registered && caught.Contains(entry.Species);
+        public void Filter(string search, bool caughtOnly)
+        {
+            var empty = string.IsNullOrWhiteSpace(search);
+            Entries = empty && !caughtOnly ? all : all.FindAll(entry => (!caughtOnly || Registered(entry)) && (empty
+                || entry.DexNumber > 0 && entry.DexNumber.ToString().Contains(search, StringComparison.OrdinalIgnoreCase)
+                || Registered(entry) && entry.Species.Contains(search, StringComparison.OrdinalIgnoreCase)));
+        }
     }
 
-    private TrainerSnapshotDto? dexDirectoryTrainer;
+    private List<string>? dexRegistrations;
     private List<PokedexEntryDto>? dexDirectoryCatalog;
     private int dexDirectoryCatalogCount;
     private string? dexDirectorySearch;
@@ -26,6 +36,8 @@ public sealed partial class MainWindow
     private Dictionary<string, CollectionObjectiveDto[]>? objectiveTracks;
     private TrainerSnapshotDto? comparisonTrainer;
     private List<PokemonDto>? comparisonPokemon;
+    private List<PokemonDto>? comparisonMatches;
+    private string? comparisonOther, comparisonSearch;
     private TrainerSnapshotDto? onlineOwnedTrainer;
     private List<PokemonDto>? onlineOwned;
     private List<PokemonDto>? onlineCandidateSource;
@@ -56,27 +68,27 @@ public sealed partial class MainWindow
 
     private DexDirectory GetDexDirectory()
     {
-        if (dexDirectory is not null && ReferenceEquals(dexDirectoryTrainer, trainer)
-            && ReferenceEquals(dexDirectoryCatalog, pokedexCatalog) && dexDirectoryCatalogCount == pokedexCatalog.Count
-            && dexDirectorySearch == pokedexSearch && dexDirectoryCaughtOnly == pokedexCaughtOnly) return dexDirectory;
-        dexDirectoryTrainer = trainer; dexDirectoryCatalog = pokedexCatalog; dexDirectoryCatalogCount = pokedexCatalog.Count;
+        var registrations = trainer!.Pokedex.CaughtSpecies;
+        if (dexDirectory is null || !ReferenceEquals(dexRegistrations, registrations)
+            || !ReferenceEquals(dexDirectoryCatalog, pokedexCatalog) || dexDirectoryCatalogCount != pokedexCatalog.Count)
+        {
+            dexRegistrations = registrations; dexDirectoryCatalog = pokedexCatalog; dexDirectoryCatalogCount = pokedexCatalog.Count;
+            dexDirectory = BuildDexDirectory();
+        }
+        else if (dexDirectorySearch == pokedexSearch && dexDirectoryCaughtOnly == pokedexCaughtOnly) return dexDirectory;
         dexDirectorySearch = pokedexSearch; dexDirectoryCaughtOnly = pokedexCaughtOnly;
-        return dexDirectory = BuildDexDirectory();
+        dexDirectory.Filter(pokedexSearch, pokedexCaughtOnly);
+        return dexDirectory;
     }
 
     private DexDirectory BuildDexDirectory()
     {
         var caught = trainer!.Pokedex.CaughtSpecies.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var source = pokedexCatalog.Count > 0 ? pokedexCatalog : trainer.Pokedex.CaughtSpecies.Select((species, index) => new PokedexEntryDto
+        var source = pokedexCatalog.Count > 0 ? pokedexCatalog : trainer.Pokedex.CaughtSpecies.Select(species => new PokedexEntryDto
         {
-            DexNumber = index + 1, Species = species, Registered = true, Methods = ["Acquisition data is synchronizing."]
+            DexNumber = SpeciesDisplayCatalog.Get(species)?.DexNumber ?? 0, Species = species, Registered = true, Methods = ["Acquisition data is synchronizing."]
         }).ToList();
-        bool Registered(PokedexEntryDto entry) => entry.Registered && caught.Contains(entry.Species);
-        var entries = source.Where(entry => (!pokedexCaughtOnly || Registered(entry)) && (string.IsNullOrWhiteSpace(pokedexSearch)
-                || entry.DexNumber.ToString().Contains(pokedexSearch, StringComparison.OrdinalIgnoreCase)
-                || Registered(entry) && entry.Species.Contains(pokedexSearch, StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(entry => entry.DexNumber).ToList();
-        return new(source, entries, caught);
+        return new(source, caught);
     }
 
     private List<CollectionObjectiveDto> GetCollectionObjectives()
@@ -129,15 +141,31 @@ public sealed partial class MainWindow
     {
         if (comparisonPokemon is not null && ReferenceEquals(comparisonTrainer, trainer)) return comparisonPokemon;
         comparisonTrainer = trainer;
+        comparisonMatches = null;
         return comparisonPokemon = trainer?.Party.Concat(trainer.Storage).OrderBy(pokemon => pokemon.DisplaySpecies, StringComparer.OrdinalIgnoreCase)
             .ThenBy(pokemon => pokemon.Nickname, StringComparer.OrdinalIgnoreCase).ThenBy(pokemon => pokemon.Id, StringComparer.Ordinal).ToList() ?? [];
     }
 
+    private List<PokemonDto> GetComparisonMatches(string? other)
+    {
+        var all = GetComparisonPokemon();
+        if (comparisonMatches is not null && comparisonOther == other && comparisonSearch == storageComparisonSearch)
+            return comparisonMatches;
+        comparisonOther = other;
+        comparisonSearch = storageComparisonSearch;
+        return comparisonMatches = all.FindAll(entry => entry.Id != comparisonOther && (comparisonSearch.Length == 0
+            || entry.DisplaySpecies.Contains(comparisonSearch, StringComparison.OrdinalIgnoreCase)
+            || entry.Nickname.Contains(comparisonSearch, StringComparison.OrdinalIgnoreCase)));
+    }
+
     private void ResetBrowseCaches()
     {
+        medalSource = default;
+        medalGroups = [];
         ResetDetailCaches();
         ResetStorageSelectionCache();
-        dexDirectoryTrainer = comparisonTrainer = null; dexDirectoryCatalog = null; dexDirectory = null;
+        dexRegistrations = null; dexDirectoryCatalog = null; dexDirectory = null;
+        comparisonTrainer = null; comparisonMatches = null; comparisonOther = comparisonSearch = null;
         objectiveSource = cachedObjectives = null;
         comparisonPokemon = null;
         objectiveTracks = null;
@@ -154,10 +182,12 @@ public sealed partial class MainWindow
         synchronizedRoster = selectedRosterSource = selectedRosterPokemon = null;
     }
 
+    private int[]? onlineRosterBoxes;
     private List<PokemonDto> OnlineOwnedPokemon()
     {
         if (onlineOwned is not null && ReferenceEquals(onlineOwnedTrainer, trainer)) return onlineOwned;
         onlineOwnedTrainer = trainer;
+        onlineRosterBoxes = null;
         return onlineOwned = trainer is null ? [] : PvpRoster.Owned(trainer.Party, trainer.Storage);
     }
 
@@ -195,7 +225,7 @@ public sealed partial class MainWindow
     {
         if (ReferenceEquals(synchronizedIds, ids) && ReferenceEquals(synchronizedRoster, owned)
             && synchronizedMaximum == maximum && synchronizedSelection!.SetEquals(ids)) return;
-        PvpRoster.Synchronize(ids, owned, maximum);
+        PvpRoster.Synchronize(ids, owned, maximum, OnlinePresetOrder(ids));
         synchronizedIds = ids; synchronizedRoster = owned; synchronizedMaximum = maximum;
         synchronizedSelection ??= [];
         synchronizedSelection.Clear(); synchronizedSelection.UnionWith(ids);
@@ -209,6 +239,6 @@ public sealed partial class MainWindow
         selectedRosterSource = owned; selectedRosterIds = ids;
         selectedRosterKeys ??= [];
         selectedRosterKeys.Clear(); selectedRosterKeys.UnionWith(ids);
-        return selectedRosterPokemon = PvpRoster.Selected(owned, ids);
+        return selectedRosterPokemon = PvpRoster.Selected(owned, ids, OnlinePresetOrder(ids));
     }
 }

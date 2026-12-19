@@ -10,30 +10,44 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private enum PokemonSummaryPanel { None, Evolution, PendingMove, Relearn, Tutor, HeldItem, Training }
+    private enum PokemonSummaryPanel { None, Evolution, PendingMove, Moves, Relearn, Tutor, HeldItem, Training, Ball }
 
-    private (string PokemonId, PokemonSummaryPanel Panel, PokemonTrainingTool Tool, string? HeldItem)? pokemonSummaryRequest;
+    private (string PokemonId, PokemonSummaryPanel Panel, PokemonTrainingTool Tool, string? ItemId)? pokemonSummaryRequest;
     private string? pokemonSummaryId;
     private PokemonSummaryPanel pokemonSummaryPanel;
-    private PokemonSummaryPanel pokemonSummaryFocus;
     private (string Species, string Appearance)? summaryEvolution;
     private (string LearningId, string Move)? summaryReplacement;
     private long pokemonSummaryGeneration;
     private string? summaryNickname;
     private bool focusSummaryNickname;
+    private bool resetSummaryScroll;
 
     private void OpenPokemonSummary(string pokemonId, PokemonSummaryPanel panel = PokemonSummaryPanel.None,
-        PokemonTrainingTool tool = PokemonTrainingTool.RareCandy, string? heldItem = null) =>
-        pokemonSummaryRequest = (pokemonId, panel, tool, heldItem);
+        PokemonTrainingTool tool = PokemonTrainingTool.BottleCap, string? itemId = null) =>
+        pokemonSummaryRequest = (pokemonId, panel, tool, itemId);
 
     private void ResetPokemonSummary()
     {
         pokemonSummaryRequest = null;
         pokemonSummaryId = null;
-        pokemonSummaryFocus = PokemonSummaryPanel.None;
         summaryNickname = null;
         focusSummaryNickname = false;
-        ClosePokemonSummaryPanel();
+        summaryEvolution = null;
+        summaryReplacement = null;
+        ResetSummaryEditors();
+        ShowSummaryPanel(PokemonSummaryPanel.None);
+    }
+
+    private void ShowSummaryPanel(PokemonSummaryPanel panel)
+    {
+        if (panel != pokemonSummaryPanel)
+        {
+            if (panel is PokemonSummaryPanel.Relearn or PokemonSummaryPanel.Tutor) ResetSummaryMoves();
+            if (pokemonSummaryPanel == PokemonSummaryPanel.Ball) ResetSummaryBall();
+            summaryReplacement = null;
+        }
+        pokemonSummaryPanel = panel;
+        resetSummaryScroll = true;
     }
 
     private void DrawPokemonSummary()
@@ -41,47 +55,57 @@ public sealed partial class MainWindow
         const string title = "Pokémon summary";
         if (pokemonSummaryRequest is { } request)
         {
+            ResetPokemonSummary();
             ImGui.OpenPopup(title);
-            pokemonSummaryRequest = null;
-            ClosePokemonSummaryPanel();
             pokemonSummaryId = request.PokemonId;
-            pokemonSummaryPanel = pokemonSummaryFocus = request.Panel;
-            summaryNickname = null;
-            focusSummaryNickname = false;
-            pokemonTrainingTool = request.Tool;
-            summaryHeldItem = request.HeldItem;
+            ShowSummaryPanel(request.Panel);
+            if (request.Panel == PokemonSummaryPanel.HeldItem) summaryHeldItem = request.ItemId;
+            if (request.Panel == PokemonSummaryPanel.Training) SelectTrainingTool(request.Tool, request.ItemId);
+            if (request.Panel == PokemonSummaryPanel.Tutor) summaryMoveItem = request.ItemId;
             pokemonSummaryGeneration = foregroundGeneration;
         }
         if (!ImGui.IsPopupOpen(title)) return;
 
         var scale = CompanionScale;
         var work = ImGui.GetWindowViewport().WorkSize;
-        ImGui.SetNextWindowSize(new Vector2(Math.Min(740 * scale, work.X * 0.92f), Math.Min(650 * scale, work.Y * 0.88f)), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(new Vector2(Math.Min(764 * scale, work.X * 0.94f), Math.Min(610 * scale, work.Y * 0.92f)), ImGuiCond.Appearing);
         var open = true;
         if (!BeginCenteredModal(title, ref open, ImGuiWindowFlags.NoSavedSettings)) return;
         var pokemon = ObserveStorageOwner()?.Find(pokemonSummaryId);
-        if (pokemon is null)
+        if (pokemon is null) ImGui.CloseCurrentPopup();
+        else
         {
-            ImGui.CloseCurrentPopup();
-            ImGui.EndPopup();
-            return;
+            ImGui.PushID(pokemon.Id);
+            DrawPokemonSummaryContent(pokemon, CollectionLocked || pokemon.TradeLockId is not null || pokemon.FusionHostId.Length > 0);
+            ImGui.PopID();
         }
+        ImGui.EndPopup();
+    }
 
-        ImGui.PushID(pokemon.Id);
-        var locked = CollectionLocked || pokemon.TradeLockId is not null || pokemon.FusionHostId.Length > 0;
-        var appearing = ImGui.IsWindowAppearing();
-        var footerHeight = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y * 3 + 1;
-        if (ImGui.BeginChild("PokemonSummaryContent", new Vector2(0, -footerHeight)))
+    private static readonly string[] SummaryTabs = ["Quick view", "Held item", "Training"];
+
+    private void DrawPokemonSummaryContent(PokemonDto pokemon, bool locked)
+    {
+        var wide = ImGui.GetContentRegionAvail().X >= 550 * CompanionScale;
+        DrawPokemonSummaryIdentity(pokemon, wide, locked || busy);
+        DrawCollectionEditNotice();
+        if (pokemon.TradeLockId is not null)
+            ImGui.TextWrapped("Reserved for trading. Cancel or withdraw it from Trading to make changes.");
+        if (pokemon.FusionHostId.Length > 0)
         {
-            if (appearing) ImGui.SetScrollY(0);
-            DrawPokemonSummaryContent(pokemon, locked);
-            if (foregroundGeneration != pokemonSummaryGeneration && (statusIsError || busy))
-            {
-                ImGui.Spacing();
-                ImGui.PushStyleColor(ImGuiCol.Text, statusIsError ? PokemonRed : CompanionMuted);
-                ImGui.TextWrapped(status);
-                ImGui.PopStyleColor();
-            }
+            var host = storageInventory?.Find(pokemon.FusionHostId);
+            ImGui.TextWrapped($"Fusion partner of {host?.Nickname ?? "another Pokémon"}. Unfuse the host to edit this Pokémon.");
+        }
+        var active = pokemonSummaryPanel switch { PokemonSummaryPanel.HeldItem => 1, PokemonSummaryPanel.Training => 2, _ => 0 };
+        var tab = SummarySegments("SummaryTabs", SummaryTabs, active);
+        if (tab >= 0)
+            ShowSummaryPanel(tab switch { 1 => PokemonSummaryPanel.HeldItem, 2 => PokemonSummaryPanel.Training, _ => PokemonSummaryPanel.None });
+
+        var footer = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y * 3 + 2;
+        if (ImGui.BeginChild($"SummaryPage{pokemonSummaryPanel}", new Vector2(0, Math.Max(90 * CompanionScale, ImGui.GetContentRegionAvail().Y - footer))))
+        {
+            if (resetSummaryScroll) { ImGui.SetScrollY(0); resetSummaryScroll = false; }
+            DrawSummaryPage(pokemon, locked || busy);
         }
         ImGui.EndChild();
         ImGui.Separator();
@@ -91,69 +115,110 @@ public sealed partial class MainWindow
         ImGui.BeginDisabled(locked || busy);
         if (DrawAccentButton("Copy summary", Vector2.Zero, CompanionAccent)) QueueTeamExport([pokemon.Id]);
         ImGui.EndDisabled();
-        ImGui.PopID();
-        ImGui.EndPopup();
+        var location = pokemon.PartySlot is int slot ? $"Party slot {slot}" : $"Box {pokemon.BoxNumber} / Slot {pokemon.BoxSlot}";
+        var feedback = foregroundGeneration != pokemonSummaryGeneration && (statusIsError || busy);
+        var left = ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X;
+        if (right - left > 40 * CompanionScale)
+        {
+            var text = feedback ? status : location;
+            ImGui.SameLine(0, Math.Max(ImGui.GetStyle().ItemSpacing.X, right - ImGui.GetItemRectMax().X - ImGui.CalcTextSize(text).X));
+            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
+            DrawClippedText(text, ImGui.GetContentRegionAvail().X, feedback && statusIsError ? PokemonRed : CompanionMuted);
+        }
     }
 
-    private void DrawPokemonSummaryContent(PokemonDto pokemon, bool locked)
+    private void DrawSummaryPage(PokemonDto pokemon, bool locked)
     {
-        var wide = ImGui.GetContentRegionAvail().X >= 550 * CompanionScale;
-        DrawPokemonSummaryIdentity(pokemon, wide, locked);
-        ImGui.Separator();
-        DrawCollectionEditNotice();
-        if (pokemon.TradeLockId is not null)
-            ImGui.TextWrapped("Reserved for trading. Cancel or withdraw it from Trading to make changes.");
-        if (pokemon.FusionHostId.Length > 0)
+        switch (pokemonSummaryPanel)
         {
-            var host = storageInventory?.Find(pokemon.FusionHostId);
-            ImGui.TextWrapped($"Fusion partner of {host?.Nickname ?? "another Pokémon"}. Unfuse the host to edit this Pokémon.");
+            case PokemonSummaryPanel.None: DrawSummaryOverview(pokemon); break;
+            case PokemonSummaryPanel.HeldItem: DrawHeldItemManagement(pokemon, locked); break;
+            case PokemonSummaryPanel.Training: DrawPokemonSummaryTraining(pokemon, locked); break;
+            case PokemonSummaryPanel.Ball:
+                DrawSummaryBack("Change ball");
+                DrawSummaryBall(pokemon, locked);
+                break;
+            case PokemonSummaryPanel.Evolution:
+                DrawSummaryBack("Evolution & forms");
+                ImGui.BeginDisabled(locked);
+                DrawEvolutionCare(pokemon);
+                DrawCompanionEvolutionRoutes(pokemon);
+                DrawAlcremieDetails(pokemon);
+                DrawRareEvolutionDetails(pokemon);
+                DrawPokemonForms(pokemon);
+                DrawPokemonFusion(pokemon);
+                DrawMegaEvolutionGuide(pokemon);
+                ImGui.EndDisabled();
+                break;
+            case PokemonSummaryPanel.PendingMove:
+                if (trainer!.PendingMoves.FirstOrDefault(entry => entry.PokemonId == pokemon.Id) is { } pending)
+                {
+                    DrawSummaryBack("New move");
+                    ImGui.BeginDisabled(locked);
+                    DrawPokemonSummaryPendingMove(pokemon, pending);
+                    ImGui.EndDisabled();
+                }
+                else ShowSummaryPanel(PokemonSummaryPanel.None);
+                break;
+            default: DrawSummaryMoveEditor(pokemon, locked); break;
         }
-        var vital = CompanionVital(pokemon);
-        if (wide)
-        {
-            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(9, 3) * CompanionScale);
-            if (ImGui.BeginTable("PokemonSummaryColumns", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.BordersInnerV))
-            {
-                ImGui.TableSetupColumn("Summary", ImGuiTableColumnFlags.WidthStretch, 0.93f);
-                ImGui.TableSetupColumn("Moves", ImGuiTableColumnFlags.WidthStretch, 1.07f);
-                ImGui.TableNextColumn();
-                DrawPokemonSummaryDetails(pokemon, vital);
-                ImGui.TableNextColumn();
-                DrawPokemonSummaryMoves(pokemon, vital, locked);
-                ImGui.EndTable();
-            }
-            ImGui.PopStyleVar();
-        }
-        else
-        {
-            DrawPokemonSummaryDetails(pokemon, vital);
-            ImGui.Spacing();
-            ImGui.Separator();
-            DrawPokemonSummaryMoves(pokemon, vital, locked);
-        }
-        DrawPokemonSummaryManagement(pokemon, locked || busy);
+    }
+
+    private void DrawSummaryBack(string heading)
+    {
+        if (DrawAccentButton("Back to Quick view", Vector2.Zero, CompanionMuted)) ShowSummaryPanel(PokemonSummaryPanel.None);
+        ImGui.SameLine();
+        ImGui.TextColored(CompanionAccent, heading);
     }
 
     private void DrawPokemonSummaryIdentity(PokemonDto pokemon, bool wide, bool locked)
     {
         var scale = CompanionScale;
-        var art = Math.Clamp(ImGui.GetContentRegionAvail().X / 4, 1, 68 * scale);
-        var location = pokemon.PartySlot is int slot ? $"Party slot {slot}" : $"Box {pokemon.BoxNumber} / Slot {pokemon.BoxSlot}";
-        if (!ImGui.BeginTable("PokemonSummaryIdentity", wide ? 3 : 2, ImGuiTableFlags.SizingStretchProp)) return;
-        ImGui.TableSetupColumn("Portrait", ImGuiTableColumnFlags.WidthFixed, art);
-        ImGui.TableSetupColumn("Identity", ImGuiTableColumnFlags.WidthStretch);
-        if (wide) ImGui.TableSetupColumn("Location", ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize(location).X);
-        ImGui.TableNextColumn();
-        DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(art));
-        ImGui.TableNextColumn();
-        DrawPokemonSummaryName(pokemon, locked);
-        ImGui.TextWrapped($"{(pokemon.Nickname.Length > 0 && pokemon.Nickname != pokemon.DisplaySpecies ? pokemon.DisplaySpecies + " / " : "")}Lv. {pokemon.Level}");
-        if (pokemon.Types.Count > 0)
-            DrawStarterTypeBadges(pokemon.Types.ToArray(), Math.Max(1, Math.Min(64 * scale,
-                (ImGui.GetContentRegionAvail().X - (pokemon.Types.Count - 1) * 5 * scale) / pokemon.Types.Count)), scale);
-        if (wide) ImGui.TableNextColumn();
-        ImGui.TextColored(CompanionMuted, location);
-        ImGui.EndTable();
+        var art = Math.Min(80 * scale, ImGui.GetContentRegionAvail().X / 4);
+        if (ImGui.BeginTable("PokemonSummaryIdentity", wide ? 3 : 2, ImGuiTableFlags.SizingStretchProp))
+        {
+            ImGui.TableSetupColumn("Portrait", ImGuiTableColumnFlags.WidthFixed, art);
+            ImGui.TableSetupColumn("Identity", ImGuiTableColumnFlags.WidthStretch, 1.3f);
+            if (wide) ImGui.TableSetupColumn("Health", ImGuiTableColumnFlags.WidthStretch, 1f);
+            ImGui.TableNextColumn();
+            DrawPokemonImage(pokemon.Appearance, pokemon.Shiny, new Vector2(art), pokemon.Gender);
+            ImGui.TableNextColumn();
+            DrawPokemonSummaryName(pokemon, locked);
+            ImGui.TextUnformatted($"Lv. {pokemon.Level}");
+            if (pokemon.Types.Count > 0)
+            {
+                if (ImGui.GetContentRegionAvail().X > 196 * scale) ImGui.SameLine();
+                DrawTypeBadges(pokemon.Types);
+            }
+            var nicknamed = pokemon.Nickname.Length > 0 && pokemon.Nickname != pokemon.DisplaySpecies;
+            if (pokemonSummaryPanel == PokemonSummaryPanel.None)
+            {
+                var ball = BattleBallCue.Ball(pokemon.Pokeball);
+                DrawItemImage(ball, new Vector2(18 * scale));
+                ImGui.SameLine();
+                if (DrawAccentSmallButton("Change ball", CompanionAccent)) ShowSummaryPanel(PokemonSummaryPanel.Ball);
+                ImGui.SameLine();
+                var name = TradingItemName(ball);
+                DrawClippedText(nicknamed ? $"{name} / {pokemon.DisplaySpecies}" : name, ImGui.GetContentRegionAvail().X, CompanionMuted);
+            }
+            else
+            {
+                var detail = nicknamed ? pokemon.DisplaySpecies : TrainingPreview.Nature(pokemon);
+                DrawClippedText($"{detail} / {pokemon.Ability} / {pokemon.TeraType} Tera", ImGui.GetContentRegionAvail().X, CompanionMuted);
+            }
+            if (wide) { ImGui.TableNextColumn(); DrawSummaryVitals(pokemon); }
+            ImGui.EndTable();
+        }
+        if (!wide) DrawSummaryVitals(pokemon);
+    }
+
+    private void DrawSummaryVitals(PokemonDto pokemon)
+    {
+        if (CompanionVital(pokemon) is { } vital)
+            DrawPokemonSummaryMeter("HP", $"{vital.Hp} / {vital.MaxHp}{HealthStatus(vital)}",
+                vital.Hp / (float)Math.Max(1, vital.MaxHp), HpBarRed);
+        var (progress, label) = ExperienceProgress(pokemon);
+        DrawPokemonSummaryMeter("EXP", label, progress, ExpBarBlue);
     }
 
     private void DrawPokemonSummaryName(PokemonDto pokemon, bool locked)
@@ -171,7 +236,7 @@ public sealed partial class MainWindow
             SameLineIfFits("Edit", right);
             edit |= DrawAccentButton("Edit##Nickname", Vector2.Zero, CompanionMuted);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Edit nickname");
-            var star = pokemon.Favorite ? "★" : "☆";
+            var star = SummaryGlyph(pokemon.Favorite ? '★' : '☆', pokemon.Favorite ? "Unstar" : "Star");
             SameLineIfFits(star, right);
             if (DrawAccentButton($"{star}##SummaryFavourite", Vector2.Zero, pokemon.Favorite ? PokemonYellow : CompanionMuted))
                 TogglePokemonFavourite(pokemon);
@@ -232,33 +297,53 @@ public sealed partial class MainWindow
         if (!valid) ImGui.TextWrapped("Use 1-12 visible characters without brackets or pipes.");
     }
 
-    private void DrawPokemonSummaryDetails(PokemonDto pokemon, LeagueVitalDto? vital)
+    private void DrawSummaryOverview(PokemonDto pokemon)
     {
-        ImGui.TextColored(CompanionAccent, "Summary");
-        if (vital is not null)
-            DrawPokemonSummaryMeter("HP", $"{vital.Hp} / {vital.MaxHp}{HealthStatus(vital)}",
-                vital.Hp / (float)Math.Max(1, vital.MaxHp), HpBarRed);
-        var (progress, label) = ExperienceProgress(pokemon);
-        DrawPokemonSummaryMeter("EXP", label, progress, ExpBarBlue);
-        ImGui.Spacing();
-        if (ImGui.BeginTable("PokemonSummaryProperties", 2, ImGuiTableFlags.SizingStretchProp))
+        var build = GetPokemonBuild(pokemon);
+        var width = ImGui.GetContentRegionAvail().X;
+        var columns = width >= 600 * CompanionScale ? 4 : 2;
+        if (ImGui.BeginTable("QuickFields", columns, ImGuiTableFlags.SizingStretchSame))
         {
-            ImGui.TableSetupColumn("Label", ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize("Tera type").X);
-            ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.WidthStretch);
-            var nature = pokemon.MintNature.Length == 0 ? pokemon.Nature : pokemon.MintNature;
-            foreach (var (key, value) in new[] { ("Nature", nature), ("Ability", pokemon.Ability), ("Tera type", pokemon.TeraType) })
-            {
-                ImGui.TableNextColumn();
-                ImGui.TextColored(CompanionMuted, key);
-                ImGui.TableNextColumn();
-                ImGui.TextWrapped(value);
-                if (key == "Ability") DrawAbilityTooltip(pokemon);
-            }
+            ImGui.TableNextColumn();
+            var held = EquippedItem(pokemon);
+            if (SummaryTile("Held item", held?.Name ?? (pokemon.HeldItem.Length == 0 ? "None" : pokemon.HeldItem),
+                item: pokemon.HeldItem, tooltip: held?.Description))
+                ShowSummaryPanel(PokemonSummaryPanel.HeldItem);
+            ImGui.TableNextColumn();
+            if (SummaryTile("Nature", TrainingPreview.Nature(pokemon) + (pokemon.MintNature.Length > 0 ? " (mint)" : ""),
+                tooltip: NatureHint(TrainingPreview.Nature(pokemon))))
+                SelectTrainingTool(PokemonTrainingTool.Nature);
+            ImGui.TableNextColumn();
+            if (SummaryTile("Ability", pokemon.Ability, tooltip: build?.AbilityDescription)) SelectTrainingTool(PokemonTrainingTool.Ability);
+            ImGui.TableNextColumn();
+            if (SummaryTile("Tera type", pokemon.TeraType, type: pokemon.TeraType, tera: true)) SelectTrainingTool(PokemonTrainingTool.Tera);
             ImGui.EndTable();
         }
-        ImGui.Separator();
-        DrawCompanionStats(pokemon);
-        DrawPokemonSummaryEvolutionButton(pokemon);
+        SummaryColumns("QuickColumns", () =>
+        {
+            ImGui.TextColored(CompanionAccent, $"STATS    /    {pokemon.Evs.Values.Sum()} of 510 EVs");
+            DrawSummaryStats(pokemon, build, false);
+            var tool = SummarySegments("TrainStats", StatShortcuts, -1);
+            if (tool >= 0) SelectTrainingTool(tool switch { 0 => PokemonTrainingTool.BottleCap, 1 => PokemonTrainingTool.Evs, _ => PokemonTrainingTool.RareCandy });
+            DrawPokemonSummaryEvolutionButton(pokemon);
+        }, _ =>
+        {
+            ImGui.TextColored(CompanionAccent, $"KNOWN MOVES    /    {pokemon.Moves.Count} of 4");
+            DrawSummaryMoveSlots(pokemon, build);
+            var review = SummarySegments("TeachMoves", MoveShortcuts, -1);
+            if (review >= 0) ShowSummaryPanel(review == 0 ? PokemonSummaryPanel.Relearn : PokemonSummaryPanel.Tutor);
+            DrawSummaryMoveReviewButton(pokemon);
+        }, 1f);
+    }
+
+    private static readonly string[] StatShortcuts = ["Train IVs", "Train EVs", "Level up"];
+    private static readonly string[] MoveShortcuts = ["Relearn", "TMs & Tutor"];
+
+    private void DrawSummaryMoveReviewButton(PokemonDto pokemon)
+    {
+        if (trainer!.PendingMoves.FirstOrDefault(entry => entry.PokemonId == pokemon.Id) is { } pending
+            && DrawAccentButton($"Review {pending.Move}", new Vector2(-1, 0), PokemonYellow))
+            ShowSummaryPanel(PokemonSummaryPanel.PendingMove);
     }
 
     private static void DrawPokemonSummaryMeter(string label, string value, float progress, Vector4 color)
@@ -274,138 +359,39 @@ public sealed partial class MainWindow
         DrawProgressBar(progress, new Vector2(-1, 5 * CompanionScale), "", color);
     }
 
-    private void DrawPokemonSummaryMoves(PokemonDto pokemon, LeagueVitalDto? vital, bool locked)
-    {
-        var count = $"{pokemon.Moves.Count}/4";
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-        ImGui.TextColored(CompanionAccent, "Moves");
-        var gap = right - ImGui.GetItemRectMax().X - ImGui.CalcTextSize(count).X;
-        if (gap >= ImGui.GetStyle().ItemSpacing.X) ImGui.SameLine(0, gap);
-        ImGui.TextColored(CompanionMuted, count);
-        DrawPokemonSummaryKnownMoves(pokemon, vital);
-
-        ImGui.BeginDisabled(locked || busy);
-        var pending = trainer!.PendingMoves.FirstOrDefault(entry => entry.PokemonId == pokemon.Id);
-        if (pending is not null) DrawPokemonSummaryPendingMove(pokemon, pending);
-        DrawPokemonSummaryAction("Relearn", PokemonSummaryPanel.Relearn);
-        FocusPokemonSummarySection(PokemonSummaryPanel.Relearn);
-        SameLineIfFits("TMs & Tutor", right);
-        DrawPokemonSummaryAction("TMs & Tutor", PokemonSummaryPanel.Tutor);
-        FocusPokemonSummarySection(PokemonSummaryPanel.Tutor);
-        switch (pokemonSummaryPanel)
-        {
-            case PokemonSummaryPanel.Relearn: DrawMoveRelearner(pokemon, expanded: true); break;
-            case PokemonSummaryPanel.Tutor: DrawMoveLicenses(pokemon, expanded: true); break;
-        }
-        ImGui.EndDisabled();
-    }
-
-    private void DrawPokemonSummaryKnownMoves(PokemonDto pokemon, LeagueVitalDto? vital)
-    {
-        if (pokemon.Moves.Count == 0) { ImGui.TextDisabled("No moves known."); return; }
-        var build = GetPokemonBuild(pokemon);
-        if (!ImGui.BeginTable("StorageKnownMoves", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.BordersOuter | ImGuiTableFlags.BordersInnerH)) return;
-        ImGui.TableSetupColumn("Move", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("PP", ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize("64/64 PP").X);
-        foreach (var name in pokemon.Moves)
-        {
-            var move = build?.Moves.FirstOrDefault(entry => entry.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            var pp = vital?.Moves.FirstOrDefault(entry => entry.Id == SpriteNames.Normalize(name).ToLowerInvariant());
-            ImGui.TableNextRow();
-            ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.GetColorU32(CompanionSurface));
-            ImGui.TableNextColumn();
-            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-            ImGui.TextWrapped(name);
-            if (move is not null)
-            {
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{move.Description}\nPower {move.Power} / Accuracy {move.Accuracy?.ToString() ?? "Always"}");
-                ImGui.TextColored(TypeColor(move.Type), move.Type);
-                SameLineIfFits(move.Category, right);
-                ImGui.TextColored(CompanionMuted, move.Category);
-            }
-            ImGui.TableNextColumn();
-            if (pp is not null) ImGui.TextColored(CompanionMuted, $"{pp.Pp}/{pp.MaxPp} PP");
-            else if (move is not null) ImGui.TextColored(CompanionMuted, $"{move.Pp} PP");
-        }
-        ImGui.EndTable();
-        ImGui.Spacing();
-    }
-
-    private bool DrawPokemonSummaryAction(string label, PokemonSummaryPanel panel)
-    {
-        if (!DrawAccentButton(label, Vector2.Zero, pokemonSummaryPanel == panel ? PokemonBlue : CompanionAccent)) return false;
-        var expand = pokemonSummaryPanel != panel;
-        ClosePokemonSummaryPanel();
-        if (expand) pokemonSummaryPanel = panel;
-        return expand;
-    }
-
-    private void ClosePokemonSummaryPanel()
-    {
-        pokemonSummaryPanel = PokemonSummaryPanel.None;
-        summaryEvolution = null;
-        summaryReplacement = null;
-        summaryHeldItem = null;
-        summaryIv = -1;
-    }
-
-    private void FocusPokemonSummarySection(PokemonSummaryPanel panel)
-    {
-        if (pokemonSummaryFocus != panel) return;
-        ImGui.SetScrollHereY(0f);
-        pokemonSummaryFocus = PokemonSummaryPanel.None;
-    }
-
     private void DrawPokemonSummaryPendingMove(PokemonDto pokemon, PendingMoveDto pending)
     {
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-        ImGui.PushStyleColor(ImGuiCol.Text, PokemonYellow);
-        ImGui.TextWrapped($"{pending.Move} is ready to learn");
-        ImGui.PopStyleColor();
-        SameLineIfFits("Review move", right);
-        DrawPokemonSummaryAction("Review move", PokemonSummaryPanel.PendingMove);
-        if (pokemonSummaryPanel != PokemonSummaryPanel.PendingMove) return;
-
-        var replacement = summaryReplacement is { } selected && selected.LearningId == pending.Id && pokemon.Moves.Contains(selected.Move)
-            ? selected.Move : null;
         DrawLearningMoveDetails(pending.Move);
         ImGui.TextWrapped($"Unlocked at level {pending.Level}. Choose a move to replace.");
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##MoveToReplace", replacement ?? "Choose a known move"))
+        var replacement = summaryReplacement is { } selected && selected.LearningId == pending.Id && pokemon.Moves.Contains(selected.Move)
+            ? selected.Move : null;
+        if (ImGui.BeginTable("ReplaceMove", 2, ImGuiTableFlags.SizingStretchSame))
         {
             foreach (var move in pokemon.Moves)
             {
-                if (ImGui.Selectable(move, move == replacement))
+                ImGui.TableNextColumn();
+                if (DrawCompanionSegment(move, replacement == move, -1))
                     summaryReplacement = (pending.Id, replacement = move);
                 DrawBattleMoveTooltip(move);
             }
-            ImGui.EndCombo();
+            ImGui.EndTable();
         }
-        if (replacement is not null) DrawBattleMoveTooltip(replacement);
         ImGui.BeginDisabled(replacement is null);
         if (DrawAccentButton($"Learn {pending.Move}", Vector2.Zero, PokemonGreen))
             Run(() => ResolveMoveLearning(pending.Id, replacement), $"Teaching {pending.Move}...");
         ImGui.EndDisabled();
-        SameLineIfFits("Keep current moves", right);
+        SameLineIfFits("Keep current moves", ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X);
         if (DrawAccentButton("Keep current moves", Vector2.Zero, CompanionMuted))
             Run(() => ResolveMoveLearning(pending.Id, null), $"Skipping {pending.Move}...");
-        SameLineIfFits("Cancel", right);
-        if (DrawAccentButton("Cancel##PendingMove", Vector2.Zero, CompanionMuted)) ClosePokemonSummaryPanel();
-        ImGui.Spacing();
     }
 
     private void DrawPokemonSummaryEvolutionButton(PokemonDto pokemon)
     {
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         var ready = GetEvolutionOptions(pokemon.Id).Count(option => option.Ready);
-        ImGui.Spacing();
-        ImGui.BeginGroup();
-        ImGui.TextColored(ready > 0 ? PokemonYellow : CompanionAccent, "Evolution & forms");
-        if (pokemon.HeldItem.Equals("everstone", StringComparison.OrdinalIgnoreCase)) ImGui.TextDisabled("Everstone held");
-        else if (ready > 0) ImGui.TextDisabled(ready == 1 ? "1 route ready" : $"{ready} routes ready");
-        ImGui.EndGroup();
-        SameLineIfFits("View details", right);
-        if (DrawPokemonSummaryAction("View details", PokemonSummaryPanel.Evolution)) pokemonSummaryFocus = PokemonSummaryPanel.Evolution;
+        var label = pokemon.HeldItem == "everstone" ? "Everstone held" : ready > 0 ? $"{ready} ready" : "";
+        if (DrawAccentButton("Evolution & forms" + (label.Length == 0 ? "" : $" / {label}"), new Vector2(-1, 0),
+                ready > 0 ? PokemonYellow : CompanionAccent))
+            ShowSummaryPanel(PokemonSummaryPanel.Evolution);
     }
 
     private void DrawCompanionEvolutionRoutes(PokemonDto pokemon)
@@ -462,12 +448,11 @@ public sealed partial class MainWindow
         }
         else ImGui.TextColored(CompanionAccent, EvolutionLabel(selected.TargetSpecies));
         var appearance = selected.TargetAppearance.Length > 0 ? selected.TargetAppearance : selected.TargetSpecies;
-        DrawPokemonIcon(appearance, pokemon.Shiny, new Vector2(42 * CompanionScale));
+        DrawPokemonImage(appearance, pokemon.Shiny, new Vector2(42 * CompanionScale), pokemon.Gender);
         ImGui.SameLine();
         ImGui.BeginGroup();
         if (SpeciesDisplayCatalog.Get(appearance)?.Types is { Length: > 0 } types)
-            DrawStarterTypeBadges(types, Math.Max(1, Math.Min(58 * CompanionScale,
-                (ImGui.GetContentRegionAvail().X - (types.Length - 1) * 5 * CompanionScale) / types.Length)), CompanionScale);
+            DrawTypeBadges(types);
         ImGui.TextWrapped(selected.Requirement);
         if (selected.TargetAppearance.StartsWith("Alcremie-", StringComparison.Ordinal))
             ImGui.TextWrapped("This consumes the held Sweet. The cream and decoration are permanent.");

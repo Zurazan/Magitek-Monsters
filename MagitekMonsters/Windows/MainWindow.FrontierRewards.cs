@@ -31,7 +31,7 @@ public sealed partial class MainWindow
     private ShopCatalogBrowser<FrontierRewardDto> FrontierResearch => frontierResearch ??= new(reward => reward.Id, DrawCatalogArtwork);
 
     private int ParadoxWaitSeconds => DateTimeOffset.TryParse(trainer?.Frontier.NextParadoxAt, out var available)
-        ? Math.Max(0, (int)Math.Ceiling((available - DateTimeOffset.UtcNow).TotalSeconds)) : 0;
+        ? Math.Max(0, (int)Math.Ceiling((available - ServerNow).TotalSeconds)) : 0;
 
     private void ResetFrontierRewards()
     {
@@ -48,6 +48,17 @@ public sealed partial class MainWindow
 
     private void DrawFrontierRewards(TrainerSnapshotDto current)
     {
+        UpdateFrontierStock(current.Frontier.Rewards);
+        if (frontierBeastStock.Count > 0 && TakePokedexSource("frontier") is { } beast)
+        {
+            frontierRewardGroup = FrontierRewardGroup.Beasts;
+            FrontierBeasts.Focus(beast.Id, "", "");
+        }
+        if (frontierResearchStock.Count > 0 && TakePokedexSource("paradox") is { } permit)
+        {
+            frontierRewardGroup = FrontierRewardGroup.Research;
+            FrontierResearch.Focus(permit.Id, "", "");
+        }
         var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         DrawFrontierRewardGroup("BP Exchange", FrontierRewardGroup.Exchange);
         SameLineIfFits("Ultra Beasts", right);
@@ -56,7 +67,6 @@ public sealed partial class MainWindow
         DrawFrontierRewardGroup("Paradox Research", FrontierRewardGroup.Research);
         ImGui.Separator();
         DrawPendingFrontierPurchase();
-        UpdateFrontierStock(current.Frontier.Rewards);
         var research = frontierRewardGroup == FrontierRewardGroup.Research;
         ImGui.PushID((int)frontierRewardGroup);
         if (frontierRewardGroup == FrontierRewardGroup.Exchange) DrawFrontierItemCatalog(current.Frontier.Balance);

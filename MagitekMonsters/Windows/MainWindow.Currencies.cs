@@ -142,7 +142,7 @@ public sealed partial class MainWindow
                     break;
                 case WalletCurrency.RankTokens:
                     DrawWalletWays("Earn tokens on ranked promotions and at season end.", "Sanctuary permits, Master Balls and Trainer Card cosmetics.",
-                        [("Play Ranked", () => { onlineView = pvpModeIndex = 1; pvpTeamError = string.Empty; mainSection = 4; })],
+                        [("Play Ranked", () => { CloseHall(); onlineView = pvpModeIndex = 1; pvpTeamError = string.Empty; mainSection = 4; })],
                         [("RT Exchange", () => OpenCurrencyShop("Rank Token Exchange")), ("Sanctuaries", () => mainSection = 9)]);
                     break;
             }
@@ -198,6 +198,7 @@ public sealed partial class MainWindow
                 break;
             case WalletCurrency.RankTokens:
                 DrawRankTokenProgress(profile);
+                ImGui.TextWrapped("Each Sanctuary capture requires a fresh boss victory.");
                 break;
         }
     }
@@ -235,7 +236,10 @@ public sealed partial class MainWindow
             ImGui.EndTable();
         }
 
-        ImGui.TextWrapped($"{season.TokenRewardPerRank:N0} RT per rank climbed, with {season.PromotionRewardPercent}% paid on promotion. Payouts are automatic and balances carry over. Each Sanctuary capture requires a fresh boss victory.");
+        ImGui.TextWrapped($"{season.TokenRewardPerRank:N0} RT per rank climbed. You get {season.PromotionRewardPercent}% on promotion and the rest at season end. Your rank cannot drop this season. Unspent tokens carry over.");
+        if (tokens.History.Count > 0 && ImGui.CollapsingHeader("Past season rewards"))
+            foreach (var previous in tokens.History)
+                ImGui.TextWrapped($"{previous.SeasonName}    Rank {previous.Rank}    {previous.TotalTokens:N0} RT");
     }
 
     private void OpenCurrencyWallet(WalletCurrency currency)

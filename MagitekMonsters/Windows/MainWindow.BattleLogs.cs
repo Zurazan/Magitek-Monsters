@@ -17,6 +17,10 @@ public sealed partial class MainWindow
     private DateTimeOffset battleLogCopiedUntil;
     private string? copiedBattleLogId;
 
+    private static bool SameLog(BattleSnapshotDto? prior, BattleSnapshotDto current) =>
+        prior is not null && prior.Id == current.Id && prior.Revision == current.Revision && prior.Status == current.Status
+        && prior.Turn == current.Turn && prior.Log.SequenceEqual(current.Log);
+
     private void ObserveBattleLogs()
     {
         battleLogArchive.Maintain();
@@ -32,16 +36,22 @@ public sealed partial class MainWindow
 
         if (battle is { } pve && !ReferenceEquals(loggedPve, pve))
         {
-            ObserveBattleLog("pve", pve);
+            if (!SameLog(loggedPve, pve)) ObserveBattleLog("pve", pve);
             loggedPve = pve;
         }
         if (pvpStatus?.Battle is { } pvp && !ReferenceEquals(loggedPvp, pvp))
         {
-            ObserveBattleLog("pvp", pvp);
+            if (!SameLog(loggedPvp, pvp)) ObserveBattleLog("pvp", pvp);
             loggedPvp = pvp;
         }
         if (raidRoom is { Snapshot: { } snapshot } raid && !ReferenceEquals(loggedRaid, raid))
         {
+            if (loggedRaid is { Snapshot: { } previous } prior && prior.Id == raid.Id && prior.Revision == raid.Revision
+                && prior.Status == raid.Status && previous.Turn == snapshot.Turn && previous.Log.SequenceEqual(snapshot.Log))
+            {
+                loggedRaid = raid;
+                return;
+            }
             var allies = string.Join(", ", snapshot.Allies.Select(RaidCombatant));
             var participants = $"Allies: {allies}{Environment.NewLine}Boss: {RaidCombatant(snapshot.Boss)}";
             battleLogArchive.Observe("raid", "raid:" + raid.Id, $"Cooperative den / {raid.Den.Species}", raid.Status,

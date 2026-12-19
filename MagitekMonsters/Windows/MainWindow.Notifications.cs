@@ -6,6 +6,9 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private TimeSpan ServerOffset => plugin?.Connection?.ServerOffset ?? TimeSpan.Zero;
+    private DateTimeOffset ServerNow => DateTimeOffset.UtcNow + ServerOffset;
+
     private readonly GameNotificationFeed notificationFeed = new();
     private Func<GameNotice, bool>? notificationVisibility;
     private string notificationOwner = "";
@@ -28,7 +31,7 @@ public sealed partial class MainWindow
     private void UpdateNotifications()
     {
         var batch = notificationFeed.Observe(trainer?.User.Id ?? "", sessionResponses.Generation, trainer?.Gifts, pvpStatus, raidRoom,
-            plugin.Connection.State, plugin.Api.Update.Required ? plugin.Api.Update.Message : null, trading, friendInbox);
+            plugin.Connection.State, plugin.Api.Update.Required ? plugin.Api.Update.Message : null, trading, friendInbox, stableChallenges: true, raidObservedAt: raidObservedAt, serverOffset: ServerOffset);
         plugin.Notifications?.Update(batch, plugin.Configuration.NotificationsEnabled, notificationVisibility ??= IsNotificationVisible);
     }
 
@@ -36,10 +39,9 @@ public sealed partial class MainWindow
     {
         GameNoticeTarget.Gifts => mainSection == 13,
         GameNoticeTarget.Trades => mainSection == 16 && (notice.Kind != GameNoticeKind.Success || tradeHistoryOpen),
-        GameNoticeTarget.Challenge => mainSection == 4 && onlineView == 2,
+        GameNoticeTarget.Challenge => mainSection == 4 && onlineView == 2 && !hallOpen,
         GameNoticeTarget.Match => mainSection == 4 && pvpStatus?.Battle?.Id == notice.Subject,
         GameNoticeTarget.RaidReady or GameNoticeTarget.RaidBattle or GameNoticeTarget.RaidCapture => mainSection == 12 && raidRoom?.Id == notice.Subject,
-        GameNoticeTarget.Connection => true,
         GameNoticeTarget.Friends or GameNoticeTarget.DenInvitation => mainSection == 17 && friendsTab == 1,
         _ => false
     });
@@ -59,8 +61,8 @@ public sealed partial class MainWindow
             case GameNoticeTarget.Gifts: if (trainer is not null) { mainSection = 13; giftPage = 0; } break;
             case GameNoticeTarget.Challenge:
                 if (pvpStatus?.Challenges.Any(invite => invite.Id == notice.Subject && invite.ToUserId == trainer?.User.Id
-                    && invite.Status == "pending" && DateTimeOffset.TryParse(invite.ExpiresAt, out var at) && at > DateTimeOffset.UtcNow) == true)
-                { mainSection = 4; onlineView = 2; onlineInvitationId = notice.Subject; pvpTeamError = ""; }
+                    && PvpPresentation.PendingInvitation(invite, ServerNow)) == true)
+                { CloseHall(); mainSection = 4; onlineView = 2; onlineInvitationId = notice.Subject; pvpTeamError = ""; }
                 break;
             case GameNoticeTarget.Match: if (pvpStatus?.Battle?.Id == notice.Subject) mainSection = 4; break;
             case GameNoticeTarget.RaidReady:
@@ -76,12 +78,12 @@ public sealed partial class MainWindow
         if (busy) { OpenNotification(new("friends-review", "Friends", "", Target: GameNoticeTarget.Friends)); return; }
         var id = notice.Subject;
         if (id is null) return;
-        if (notice.Target == GameNoticeTarget.Friends && friendInbox?.Incoming.Any(entry => entry.RequestId == id && entry.ExpiresAt > DateTimeOffset.UtcNow) == true)
+        if (notice.Target == GameNoticeTarget.Friends && friendInbox?.Incoming.Any(entry => entry.RequestId == id && entry.ExpiresAt > ServerNow) == true)
         {
             if (action == "accept") ChangeFriend(() => plugin.Api.AcceptFriendRequest(id), "Accepting request...");
             else if (action == "decline") ChangeFriend(() => plugin.Api.DeclineFriendRequest(id), "Declining request...");
         }
-        else if (notice.Target == GameNoticeTarget.DenInvitation && action == "decline" && friendInbox?.Dens.Any(entry => entry.RequestId == id && entry.ExpiresAt > DateTimeOffset.UtcNow) == true)
+        else if (notice.Target == GameNoticeTarget.DenInvitation && action == "decline" && friendInbox?.Dens.Any(entry => entry.RequestId == id && entry.ExpiresAt > ServerNow) == true)
             Run(async () => { await InSession(plugin.Api.DeclineDenInvitation(id)); friendsRefreshRequested = true; SetStatus("Den invitation declined."); }, "Declining invitation...");
     }
 }

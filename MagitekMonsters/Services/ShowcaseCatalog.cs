@@ -13,7 +13,7 @@ public sealed record ShowcaseBadge(string Id, string Name, string Category, stri
 
 public sealed class ShowcaseCatalog
 {
-    public static readonly string[] Categories = ["All badges", "Gym badges", "Island challenges", "Champions", "Frontier", "Collection", "Journey"];
+    public static readonly string[] Categories = ["All badges", "Gym badges", "Island challenges", "Champions", "Frontier", "Collection", "Journey", "Ranked"];
     private TrainerSnapshotDto? owner;
     private IReadOnlyList<RegionalLeagueDto>? regions;
     private IReadOnlyList<OpponentDto>? opponents;
@@ -49,6 +49,13 @@ public sealed class ShowcaseCatalog
             result.Add(new(champion, league.Region.Name + " Champion", "Champions", "PvE League / " + league.Region.Name,
                 "Complete a full " + league.Region.Name + " League lineup. Exhibition battles do not count.", earned.Contains(champion) ? 1 : 0, 1, earned.Contains(champion)));
         }
+        foreach (var opponent in trainers.Where(o => o.RegionId == "community" && o.RegionalRole == "champion"))
+            if (TrainerCard.CommunityRibbon(opponent.Id) is { } ribbon)
+                result.Add(new(ribbon.Id, ribbon.Name, "Champions", "PvE League / Community League", ribbon.Detail,
+                    earned.Contains(ribbon.Id) ? 1 : 0, 1, earned.Contains(ribbon.Id)));
+        foreach (var badge in TrainerCard.Podium)
+            result.Add(new(badge.Id, badge.Name, "Ranked", "Online Battles / Hall of Fame", badge.Detail,
+                earned.Contains(badge.Id) ? 1 : 0, 1, earned.Contains(badge.Id)));
         foreach (var achievement in trainer.Frontier.Achievements)
         {
             var id = "frontier:" + achievement.Id;
@@ -70,6 +77,8 @@ public sealed class ShowcaseCatalog
             result.Add(new(id, objective.Name, "Collection", "Collection goals / " + objective.Category,
                 objective.Name.TrimEnd('.') + ".", Math.Clamp(objective.Progress, 0, Math.Max(1, objective.Target)), Math.Max(1, objective.Target), earned.Contains(id)));
         }
+        foreach (var award in trainer.Pokedex.Journal.Awards)
+            result.Add(new("habitat:" + award.Id, award.Name, "Journey", "Adventure / Habitats", award.Requirement, award.Progress, award.Target, award.Earned));
         result.Add(new("partner", "First partner", "Journey", "First-time setup", "Choose your first partner Pokémon.", trainer.StarterChosen ? 1 : 0, 1, earned.Contains("partner")));
         entries = result.DistinctBy(badge => badge.Id).ToArray();
         Unlocked = entries.Count(badge => badge.Unlocked);

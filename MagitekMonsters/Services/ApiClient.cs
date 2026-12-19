@@ -16,6 +16,8 @@ namespace MagitekMonsters.Services;
 
 public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 {
+    public Task<FriendInboxDto> GetFriendInbox(CancellationToken token) =>
+        Send<FriendInboxDto>(HttpMethod.Get, "/api/friends/inbox", null, true, token);
     public Task<FriendPageDto> GetFriends(string group, string search, int offset, string? selected = null, CancellationToken token = default) =>
         Send<FriendPageDto>(HttpMethod.Get, $"/api/friends?group={Uri.EscapeDataString(group)}&search={Uri.EscapeDataString(search.Trim())}&offset={offset}&limit=50" + (selected is null ? "" : "&selected=" + Uri.EscapeDataString(selected)), null, true, token);
     public Task<FriendMutationDto> AddFriend(string trainerId) => Send<FriendMutationDto>(HttpMethod.Post, "/api/friends", new FriendAddRequest(trainerId), true, default);
@@ -41,7 +43,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     private static HttpClient CreateHttpClient() => new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip })
         { Timeout = TimeSpan.FromSeconds(15) };
     private readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
-    private readonly ConditionalWeakTable<TrainerSnapshotDto, SnapshotChange> snapshotChanges = new();
+    private readonly ConditionalWeakTable<object, SnapshotChange> snapshotChanges = new();
+    private readonly ConditionalWeakTable<object, EntityTagHeaderValue> snapshotTags = new();
     private readonly TrainerRosterCache rosterCache = new();
     private readonly TradingSnapshotCache tradingCache = new();
     private sealed record SnapshotChange(string Id);
@@ -63,7 +66,7 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         StorageBatchLimit = limit > 0 ? Math.Min(limit, StorageLimits.MaximumBatch) : 100;
         return metadata;
     }
-    public string? SnapshotChangeId(TrainerSnapshotDto snapshot) => snapshotChanges.TryGetValue(snapshot, out var change) ? change.Id : null;
+    public string? SnapshotChangeId(object snapshot) => snapshotChanges.TryGetValue(snapshot, out var change) ? change.Id : null;
 
     public Task<AuthorizationFlowDto> StartXivAuth(CancellationToken cancellationToken = default) =>
         Send<AuthorizationFlowDto>(HttpMethod.Post, "/api/auth/xivauth/start", EmptyRequest.Instance, false, cancellationToken);
@@ -73,14 +76,20 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 
     public Task<TrainerSnapshotDto> GetMe(CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Get, "/api/me", null, true, cancellationToken);
+    public Task<DiscordLinkDto> GetDiscordLink(CancellationToken token) =>
+        Send<DiscordLinkDto>(HttpMethod.Get, "/api/trainer/discord", null, true, token);
+    public Task<DiscordLinkDto> StartDiscordLink() =>
+        Send<DiscordLinkDto>(HttpMethod.Post, "/api/trainer/discord/start", EmptyRequest.Instance, true, default);
+    public Task<DiscordLinkDto> RespondDiscordLink(string action, string requestId, string? discordId) =>
+        Send<DiscordLinkDto>(HttpMethod.Post, "/api/trainer/discord", new DiscordLinkRequest(action, requestId, discordId), true, default);
     public Task<JsonElement> SaveVanity(string? code) =>
         Send<JsonElement>(HttpMethod.Put, "/api/trainer/vanity", new TrainerVanityRequest(code), true, default);
     public Task<TrainerProfileDto> GetTrainerProfile(string trainerId, CancellationToken cancellationToken = default) =>
         Send<TrainerProfileDto>(HttpMethod.Get, $"/api/trainers/{Uri.EscapeDataString(trainerId.Trim())}/card", null, true, cancellationToken);
-    public Task<TrainerCardPreferences> SaveTrainerCard(TrainerCardPreferences card, bool onlyIfMissing = false) =>
-        Send<TrainerCardPreferences>(HttpMethod.Put, "/api/trainer/card", new TrainerCardSaveRequest(card, onlyIfMissing), true, default);
-    public Task<GiftInboxDto> GetGifts(CancellationToken cancellationToken = default) =>
-        Send<GiftInboxDto>(HttpMethod.Get, "/api/gifts", null, true, cancellationToken);
+    public Task<TrainerCardPreferences> SaveTrainerCard(TrainerCardPreferences card, bool onlyIfMissing = false, TrainerCardPreferences? baseline = null) =>
+        Send<TrainerCardPreferences>(HttpMethod.Put, "/api/trainer/card", new TrainerCardSaveRequest(card, onlyIfMissing, baseline), true, default);
+    public Task<GiftInboxDto> GetGifts(CancellationToken cancellationToken = default, GiftInboxDto? previous = null) =>
+        Send<GiftInboxDto>(HttpMethod.Get, "/api/gifts", null, true, cancellationToken, previousInbox: previous);
     public Task<GiftInboxDto> ReadGift(string receipt, CancellationToken cancellationToken = default) =>
         Send<GiftInboxDto>(HttpMethod.Post, $"/api/gifts/{receipt}/seen", null, true, cancellationToken);
     public Task<TrainerSnapshotDto> ClaimGift(string receipt, CancellationToken cancellationToken = default) =>
@@ -90,6 +99,9 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         Send<RaidBoardDto>(HttpMethod.Get, "/api/raids", null, true, cancellationToken);
     public Task<RaidRoomDto> GetRaid(string id, CancellationToken cancellationToken = default) =>
         Send<RaidRoomDto>(HttpMethod.Get, $"/api/raids/{id}", null, true, cancellationToken);
+    internal Task<RaidRoomDto> PollRaid(string id, RaidRoomDto? previous, CancellationToken token) =>
+        Send<RaidRoomDto>(HttpMethod.Get, $"/api/raids/{id}", null, true, token,
+            previousSnapshot: previous?.Id == id ? previous : null);
     public Task<RaidRoomDto> RaidAction(string? id, string action, IClientRequest body, CancellationToken cancellationToken = default) =>
         Send<RaidRoomDto>(HttpMethod.Post, id is null ? $"/api/raids/{action}" : $"/api/raids/{id}/{action}", body, true, cancellationToken);
 
@@ -104,6 +116,9 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 
     public Task<StarterCatalogDto> GetStarters(CancellationToken cancellationToken = default) =>
         Send<StarterCatalogDto>(HttpMethod.Get, "/api/catalog/starters", null, false, cancellationToken);
+
+    private sealed record ShopCache(string Tag, ShopCatalogDto Catalog);
+    private volatile ShopCache? shopCache;
 
     public Task<ShopCatalogDto> GetShop(CancellationToken cancellationToken = default) =>
         Send<ShopCatalogDto>(HttpMethod.Get, "/api/catalog/shop", null, false, cancellationToken);
@@ -120,11 +135,15 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<OpponentCatalogDto> GetOpponents(CancellationToken cancellationToken = default) =>
         Send<OpponentCatalogDto>(HttpMethod.Get, "/api/catalog/pve-opponents", null, false, cancellationToken);
 
-    public Task<PokedexCatalogDto> GetPokedexCatalog(CancellationToken cancellationToken = default) =>
-        Send<PokedexCatalogDto>(HttpMethod.Get, "/api/catalog/pokedex", null, true, cancellationToken);
+    public Task<PokedexCatalogDto> GetPokedexCatalog(CancellationToken cancellationToken = default, PokedexCatalogDto? previous = null) =>
+        Send<PokedexCatalogDto>(HttpMethod.Get, "/api/catalog/pokedex", null, true, cancellationToken, previousPokedex: previous);
 
     public Task<TrainerSnapshotDto> SelectStarter(string species, CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/trainer/starter", new SpeciesRequest(species), true, cancellationToken);
+
+    public Task<FieldReportsDto> GetFieldReports(uint? territoryId, CancellationToken cancellationToken = default) =>
+        Send<FieldReportsDto>(HttpMethod.Get, territoryId.HasValue
+            ? $"/api/habitats/reports?territoryId={territoryId.Value}" : "/api/habitats/reports", null, true, cancellationToken, changesState: false);
 
     public Task<HabitatDto> GetHabitat(
         uint territoryId,
@@ -141,18 +160,11 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
             $"&zoneName={Uri.EscapeDataString(zoneName)}",
             null, true, cancellationToken);
 
-    public Task<EncounterDto> Search(
-        uint territoryId,
-        string territoryName,
-        string englishName,
-        string regionName,
-        string zoneName,
-        string? targetSpecies,
-        CancellationToken cancellationToken = default)
-    {
-        var body = new WildSearchRequest(territoryId, territoryName, englishName, regionName, zoneName, targetSpecies);
-        return Send<EncounterDto>(HttpMethod.Post, "/api/encounters/search", body, true, cancellationToken);
-    }
+    public Task<EncounterDto> Search(WildSearchRequest body, bool walking, CancellationToken cancellationToken) =>
+        Send<EncounterDto>(HttpMethod.Post, walking ? "/api/encounters/walk" : "/api/encounters/search", body, true, cancellationToken, changesState: !walking);
+
+    public Task<EncounterDto> RespondToEncounter(WildOfferRequest body, CancellationToken cancellationToken) =>
+        Send<EncounterDto>(HttpMethod.Post, "/api/encounters/respond", body, true, cancellationToken, changesState: !body.Ignore);
 
     public Task<BattleSnapshotDto> StartWildBattle(string encounterId, CancellationToken cancellationToken = default) =>
         Send<BattleSnapshotDto>(HttpMethod.Post, "/api/battles/wild", new WildBattleRequest(encounterId), true, cancellationToken);
@@ -169,6 +181,10 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<TrainerSnapshotDto> EditPokemon(string pokemonId, string? nickname = null, bool? favorite = null) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, $"/api/pokemon/{pokemonId}/collection",
             nickname is not null ? new PokemonCollectionRequest(Nickname: nickname) : new PokemonCollectionRequest(Favorite: favorite), true, default);
+
+    public Task<TrainerSnapshotDto> ChangePokeball(string pokemonId, string ballId, string expectedBallId) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, $"/api/pokemon/{pokemonId}/collection",
+            new PokemonCollectionRequest(BallId: ballId, ExpectedBallId: expectedBallId), true, default);
 
     public Task<TrainerSnapshotDto> SaveTeam(string id, string name, IEnumerable<string> pokemonIds) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/teams", new SavedTeamRequest(id, name, pokemonIds.ToArray()), true, default);
@@ -315,9 +331,10 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         string itemId,
         string? stat,
         int quantity = 1,
+        int? targetIv = null,
         CancellationToken cancellationToken = default)
     {
-        var body = new TrainingItemRequest(pokemonId, itemId, quantity, stat);
+        var body = new TrainingItemRequest(pokemonId, itemId, quantity, stat, TargetIv: targetIv);
         return Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/items/train", body, true, cancellationToken);
     }
 
@@ -333,8 +350,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<TrainerSnapshotDto> UseRareCandy(string pokemonId, CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/items/rare-candy", new PokemonRequest(pokemonId), true, cancellationToken);
 
-    public Task<JsonElement> RecordEvolutionTravel(string requestId, string[] pokemonIds, double distance, CancellationToken cancellationToken = default) =>
-        Send<JsonElement>(HttpMethod.Post, "/api/pokemon/travel", new EvolutionTravelRequest(requestId, pokemonIds, distance), true, cancellationToken);
+    public Task<EvolutionTravelResult> RecordEvolutionTravel(string requestId, string[] pokemonIds, double distance, CancellationToken cancellationToken = default) =>
+        Send<EvolutionTravelResult>(HttpMethod.Post, "/api/pokemon/travel", new EvolutionTravelRequest(requestId, pokemonIds, distance), true, cancellationToken);
 
     public Task<TrainerSnapshotDto> EvolvePokemon(string pokemonId, string targetSpecies, EvolutionEnvironment? environment, CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/pokemon/evolve", new EvolveRequest(pokemonId, targetSpecies, environment?.ToRequest()), true, cancellationToken);
@@ -384,6 +401,10 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<BattleSnapshotDto> GetBattle(string battleId, CancellationToken cancellationToken = default) =>
         Send<BattleSnapshotDto>(HttpMethod.Get, $"/api/battles/{battleId}", null, true, cancellationToken);
 
+    internal Task<BattleSnapshotDto> PollBattle(string battleId, BattleSnapshotDto? previous, bool pvp, CancellationToken token) =>
+        Send<BattleSnapshotDto>(HttpMethod.Get, $"/api/{(pvp ? "pvp/" : "")}battles/{battleId}", null, true, token,
+            previousSnapshot: previous?.Id == battleId ? previous : null);
+
     public Task<BattleSnapshotDto> StartLeague(string[] pokemonIds, bool rematch = false, CancellationToken cancellationToken = default, string? circuitId = null) =>
         Send<BattleSnapshotDto>(HttpMethod.Post, "/api/league/start", new LeagueStartRequest(pokemonIds, rematch, circuitId), true, cancellationToken);
     public Task<BattleSnapshotDto> NextLeague(string runId, int revision, CancellationToken cancellationToken = default) =>
@@ -392,6 +413,16 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         Send<LeagueRunDto>(HttpMethod.Post, "/api/league/medicine", new LeagueMedicineRequest(runId, revision, itemId, pokemonId, moveId), true, cancellationToken);
     public Task<LeagueRunDto> AbandonLeague(string runId, int revision, CancellationToken cancellationToken = default) =>
         Send<LeagueRunDto>(HttpMethod.Post, "/api/league/abandon", new RunRequest(runId, revision), true, cancellationToken);
+
+    public Task<LeaderboardDto> GetLeaderboard(string category, string? seasonId, CancellationToken token) =>
+        Send<LeaderboardDto>(HttpMethod.Get, "/api/leaderboards/" + Uri.EscapeDataString(category)
+            + (seasonId is null ? "" : "?seasonId=" + Uri.EscapeDataString(seasonId)), null, true, token);
+
+    public Task<RankedHallDto> GetHallPreview(CancellationToken token) =>
+        Send<RankedHallDto>(HttpMethod.Get, "/api/pvp/hall-of-fame?preview=true", null, true, token);
+
+    public Task<RankedHallDto> GetRankedHall(string? seasonId = null, CancellationToken cancellationToken = default) =>
+        Send<RankedHallDto>(HttpMethod.Get, "/api/pvp/hall-of-fame" + (seasonId is null ? "" : "?seasonId=" + Uri.EscapeDataString(seasonId)), null, true, cancellationToken);
 
     public Task<PvpStatusDto> GetPvpStatus(CancellationToken cancellationToken = default) =>
         Send<PvpStatusDto>(HttpMethod.Get, "/api/pvp/status", null, true, cancellationToken);
@@ -451,10 +482,11 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 
     public void Dispose() { rosterCache.Reset(); tradingCache.Reset(); http.Dispose(); }
 
-    private async Task<T> Send<T>(HttpMethod method, string path, IClientRequest? body, bool authenticated, CancellationToken cancellationToken, bool changesState = true, bool fullRoster = false, TrainerRosterCache.Request? recoveryOf = null)
+    private async Task<T> Send<T>(HttpMethod method, string path, IClientRequest? body, bool authenticated, CancellationToken cancellationToken, bool changesState = true, bool fullRoster = false, TrainerRosterCache.Request? recoveryOf = null, GiftInboxDto? previousInbox = null, PokedexCatalogDto? previousPokedex = null, T? previousSnapshot = default)
     {
         if (Update.Required) throw new ApiException(426, Update.Message, "client_update_required");
-        if (body is not null && (ApiRequestContracts.Find(method.Method, path) is not { } contract || contract.BodyType != body.GetType()))
+        var contract = body is null ? null : ApiRequestContracts.Find(method.Method, path);
+        if (body is not null && contract?.BodyType != body.GetType())
             throw new InvalidOperationException("The request does not match its API contract.");
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var serverTiming = "unavailable";
@@ -466,6 +498,7 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         TrainerRosterCache.Request? rosterRequest = null;
         TradingSnapshotCache.Request? tradingRequest = null;
         string? requestToken = null;
+        var snapshotTag = previousSnapshot is not null && snapshotTags.TryGetValue(previousSnapshot, out var savedTag) ? savedTag : null;
         try
         {
             if (authenticated && Live is { CanInvoke: true } live && ServerConnection.Command(method, path, body) is { } command)
@@ -474,19 +507,47 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
                 setupMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 var sent = System.Diagnostics.Stopwatch.GetTimestamp();
                 dispatched = true;
-                var reply = await live.Invoke(command, cancellationToken).ConfigureAwait(false);
-                requestMs = System.Diagnostics.Stopwatch.GetElapsedTime(sent).TotalMilliseconds;
-                parseMs = 0;
-                object? value = typeof(T) == typeof(BattleSnapshotDto) ? reply.Battle : typeof(T) == typeof(RaidRoomDto) ? reply.Raid : reply.Pvp;
-                return value is T liveResult ? liveResult : throw new HttpRequestException("The live response was incomplete.");
+                try
+                {
+                    var sentTag = snapshotTag?.ToString();
+                    var isRaid = typeof(T) == typeof(RaidRoomDto);
+                    if (sentTag is not null)
+                        command = isRaid ? command with { RaidTag = sentTag } : command with { BattleTag = sentTag };
+                    var reply = await live.Invoke(command, cancellationToken).ConfigureAwait(false);
+                    requestMs = System.Diagnostics.Stopwatch.GetElapsedTime(sent).TotalMilliseconds;
+                    parseMs = 0;
+                    object? value = typeof(T) == typeof(BattleSnapshotDto) ? reply.Battle : isRaid ? reply.Raid : reply.Pvp;
+                    var replyTag = isRaid ? reply.RaidTag : reply.BattleTag;
+                    if (value is null && previousSnapshot is not null && sentTag is not null && replyTag == sentTag)
+                        return previousSnapshot;
+                    if (value is BattleSnapshotDto or RaidRoomDto && EntityTagHeaderValue.TryParse(replyTag, out var tag))
+                        snapshotTags.Add(value, tag);
+                    return value is T liveResult ? liveResult : throw new HttpRequestException("The live response was incomplete.");
+                }
+                catch (Exception exception) when (method == HttpMethod.Get && !cancellationToken.IsCancellationRequested
+                    && exception is HttpRequestException or OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    transport = "SignalR to HTTP";
+                }
             }
             using var request = CreateRequest(method, path);
+            if (snapshotTag is not null) request.Headers.IfNoneMatch.Add(snapshotTag);
+            ShopCache? previousShop = null;
+            if (typeof(T) == typeof(ShopCatalogDto))
+            {
+                request.Headers.Add(ProtocolInfo.ShopHeader, "ids");
+                previousShop = shopCache;
+                if (previousShop is not null) request.Headers.IfNoneMatch.Add(new EntityTagHeaderValue(previousShop.Tag));
+            }
             if (authenticated)
             {
                 var token = tokenStore.Read();
                 if (string.IsNullOrWhiteSpace(token))
                     throw new ApiException(401, "Log in before using this feature.");
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                if ((previousInbox?.Version ?? previousPokedex?.Version) is { Length: 64 } version && version.All(Uri.IsHexDigit))
+                    request.Headers.IfNoneMatch.Add(new EntityTagHeaderValue($"\"{version}\""));
                 if (typeof(T) == typeof(TradingSnapshotDto))
                 {
                     tradingRequest = tradingCache.Begin(token);
@@ -496,14 +557,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
                 {
                     requestToken = token;
                     rosterRequest = rosterCache.Begin(token, fullRoster, recoveryOf);
-                    var storageDeltaVersion = path == "/api/me" || method == HttpMethod.Post
-                        && path.StartsWith("/api/teams/", StringComparison.Ordinal) && path.EndsWith("/apply", StringComparison.Ordinal)
-                        ? ProtocolInfo.StorageTeamDeltaVersion : null;
-                    if (method == HttpMethod.Delete && path.StartsWith("/api/pokemon/", StringComparison.Ordinal)
-                        || body is PokemonCollectionRequest or StorageMoveRequest or StorageBoxRequest
-                            or StorageBatchRequest { Action: "place" or "sort" or "sort-all" or "box" or "party" or "favorite" or "release" })
-                        storageDeltaVersion = body is StorageBatchRequest { Placement: { IncludesParty: true } }
-                            ? ProtocolInfo.StorageReplacementDeltaVersion : ProtocolInfo.StorageDeltaVersion;
+                    var storageDeltaVersion = ProtocolInfo.StorageDeltaFor(method.Method, path,
+                        body is StorageBatchRequest { Placement: { IncludesParty: true } });
                     rosterRequest.ApplyHeaders(request.Headers, storageDeltaVersion);
                 }
             }
@@ -515,12 +570,32 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
             dispatched = true;
             using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             requestMs = System.Diagnostics.Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds;
+            if (response.Headers.Date is { } serverTime && requestMs < 1500) Live?.ObserveServerTime(serverTime, precise: false);
             statusCode = (int)response.StatusCode;
             if (response.Headers.TryGetValues("Server-Timing", out var timings)) serverTiming = string.Join(",", timings);
             if (await Update.Observe(response, cancellationToken).ConfigureAwait(false))
                 throw new ApiException(426, Update.Message, "client_update_required");
             var catalogVersion = response.Headers.TryGetValues(ProtocolInfo.CatalogHeader, out var versions) ? string.Join(",", versions) : null;
             Catalogs.Observe(catalogVersion, catalogRequest);
+            if (response.StatusCode == HttpStatusCode.NotModified && previousSnapshot is not null && snapshotTag is not null && snapshotTag.Equals(response.Headers.ETag))
+                return previousSnapshot;
+            if (response.StatusCode == HttpStatusCode.NotModified && previousShop is not null && response.Headers.ETag?.Tag == previousShop.Tag)
+            {
+                var cached = previousShop.Catalog;
+                var copy = new ShopCatalogDto { InventoryItems = cached.InventoryItems, Items = cached.Items, TrainingItems = cached.TrainingItems };
+                Catalogs.Record(copy, catalogVersion, catalogRequest);
+                return (T)(object)copy;
+            }
+            if (response.StatusCode == HttpStatusCode.NotModified && previousPokedex?.Version is { Length: 64 } dexVersion
+                && response.Headers.ETag?.Tag == $"\"{dexVersion}\"" && request.Headers.IfNoneMatch.Count != 0)
+            {
+                var copy = new PokedexCatalogDto { Version = dexVersion, Pokemon = previousPokedex.Pokemon };
+                Catalogs.Record(copy, catalogVersion, catalogRequest);
+                return (T)(object)copy;
+            }
+            if (response.StatusCode == HttpStatusCode.NotModified && previousInbox?.Version is { Length: 64 } previousVersion
+                && response.Headers.ETag?.Tag == $"\"{previousVersion}\"" && request.Headers.IfNoneMatch.Count != 0)
+                return (T)(object)previousInbox;
             if (response.StatusCode == HttpStatusCode.NotModified && method == HttpMethod.Get && tradingRequest is not null)
                 return (T)(object)tradingCache.Reuse(tradingRequest, response.Headers.ETag?.Tag);
             if (!response.IsSuccessStatusCode)
@@ -535,12 +610,16 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
                     // Non-JSON proxy errors use the HTTP status below.
                 }
                 throw new ApiException((int)response.StatusCode, payload?.Message ?? $"Server returned HTTP {(int)response.StatusCode}.", payload?.Error,
-                    SearchCooldown.RetryDelay(payload, response.Headers.RetryAfter, DateTimeOffset.UtcNow));
+                    ApiRetry.RetryDelay(payload, response.Headers.RetryAfter, response.Headers.Date ?? DateTimeOffset.UtcNow));
             }
 
             var parseStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var result = await response.Content.ReadFromJsonAsync<T>(json, cancellationToken).ConfigureAwait(false)
                 ?? throw new ApiException((int)response.StatusCode, "The server returned an empty response.");
+            if (result is BattleSnapshotDto or RaidRoomDto && response.Headers.ETag is { } receivedTag)
+                snapshotTags.Add(result, receivedTag);
+            if (result is ShopCatalogDto stock)
+                shopCache = response.Headers.ETag is { IsWeak: false } shopTag ? new(shopTag.Tag, stock) : null;
             if (result is TradingSnapshotDto trades && tradingRequest is not null)
             {
                 if (method == HttpMethod.Get) tradingCache.Complete(tradingRequest, response.Headers.ETag is { IsWeak: false } tag ? tag.Tag : null, trades);
@@ -551,7 +630,18 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
                 try { rosterCache.Complete(rosterRequest, roster); }
                 catch (TrainerRosterCacheException) when (!fullRoster && rosterCache.IsCurrent(rosterRequest) && tokenStore.Read() == requestToken)
                 {
-                    var recovered = await Send<TrainerSnapshotDto>(HttpMethod.Get, "/api/me", null, true, cancellationToken, fullRoster: true, recoveryOf: rosterRequest).ConfigureAwait(false);
+                    TrainerSnapshotDto recovered;
+                    try
+                    {
+                        recovered = await Send<TrainerSnapshotDto>(HttpMethod.Get, "/api/me", null, true, cancellationToken,
+                            fullRoster: true, recoveryOf: rosterRequest).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (method != HttpMethod.Get && changesState && !cancellationToken.IsCancellationRequested
+                        && error is not ApiException { StatusCode: 401 or 426 })
+                    {
+                        throw new ApiException(409, "Your change was saved. Trainer data could not refresh.", "mutation_committed",
+                            (error as ApiException)?.RetryAfterSeconds);
+                    }
                     if (response.Headers.TryGetValues(ProtocolInfo.ChangeHeader, out var committed)
                         && Guid.TryParseExact(string.Join(",", committed), "D", out var committedId))
                     {
@@ -568,19 +658,26 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
             }
             if (!typeof(T).IsValueType) Catalogs.Record(result, catalogVersion, catalogRequest);
             parseMs = System.Diagnostics.Stopwatch.GetElapsedTime(parseStarted).TotalMilliseconds;
+            if (result is TrainerSnapshotDto or TrainerCardPreferences
+                && response.Headers.TryGetValues(ProtocolInfo.ChangeHeader, out var changes)
+                && Guid.TryParseExact(string.Join(",", changes), "D", out var change))
+                snapshotChanges.Add(result, new(change.ToString("D")));
             if (result is TrainerSnapshotDto snapshot)
             {
-                if (response.Headers.TryGetValues(ProtocolInfo.ChangeHeader, out var changes)
-                    && Guid.TryParseExact(string.Join(",", changes), "D", out var change))
-                    snapshotChanges.Add(snapshot, new(change.ToString("D")));
                 Plugin.Log.Debug("Trainer snapshot response: {Method} / {PokemonCount} Pokemon / {Bytes} bytes / request {RequestMs:F1} ms / parse {ParseMs:F1} ms / server {ServerTiming}",
                     method.Method, snapshot.Party.Count + snapshot.Storage.Count, response.Content.Headers.ContentLength ?? -1, requestMs, parseMs, serverTiming);
             }
             return result;
         }
+        catch (ApiException exception) when (exception is { StatusCode: 503, Code: "server_busy" }
+            && contract?.Path is "/api/pvp/battles/{battleId}/choose" or "/api/pvp/battles/{battleId}/forfeit"
+                or "/api/battles/{battleId}/choose" or "/api/encounters/walk")
+        {
+            throw;
+        }
         catch (Exception exception) when (dispatched && authenticated && changesState && method != HttpMethod.Get && method != HttpMethod.Head
             && !cancellationToken.IsCancellationRequested && (exception is HttpRequestException or OperationCanceledException or JsonException
-                or ApiException { StatusCode: 408 or 502 or 503 or 504 }))
+                or ApiException { StatusCode: (>= 200 and < 300) or 408 or 500 or 502 or 503 or 504 }))
         {
             Plugin.Log.Warning(exception, "Magitek Monsters action outcome unknown: {Method} {Route} / {Transport} / HTTP {StatusCode} / {ElapsedMs:F0} ms / server {ServerTiming}",
                 method.Method, DiagnosticRoute(method, path), transport, exception is ApiException error ? error.StatusCode : statusCode,

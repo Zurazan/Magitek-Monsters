@@ -12,6 +12,10 @@ public sealed partial class MainWindow
     private enum FrontierAchievementView { Next, All, Completed }
 
     private FrontierAchievementView frontierAchievementView;
+    private List<FrontierAchievementDto>? frontierGoalsSource;
+    private FrontierAchievementView frontierGoalsView;
+    private FrontierAchievementDto[] frontierGoals = [];
+    private string completedGoalsLabel = "";
     private int frontierAchievementPage;
     private string? expandedFrontierAchievementId;
 
@@ -38,11 +42,12 @@ public sealed partial class MainWindow
         DrawFrontierAchievementFilter("Next up", FrontierAchievementView.Next);
         SameLineIfFits("All goals", right);
         DrawFrontierAchievementFilter("All goals", FrontierAchievementView.All);
-        var completedLabel = $"Completed ({progress.Achievements.Count(entry => entry.Completed):N0})";
-        SameLineIfFits(completedLabel, right);
-        DrawFrontierAchievementFilter(completedLabel, FrontierAchievementView.Completed);
+        if (!ReferenceEquals(frontierGoalsSource, progress.Achievements))
+            completedGoalsLabel = $"Completed ({progress.Achievements.Count(entry => entry.Completed):N0})";
+        SameLineIfFits(completedGoalsLabel, right);
+        DrawFrontierAchievementFilter(completedGoalsLabel, FrontierAchievementView.Completed);
 
-        var achievements = FilterFrontierAchievements(progress.Achievements, frontierAchievementView);
+        var achievements = GetFrontierGoals(progress.Achievements);
         const int pageSize = 5;
         if (achievements.Length > pageSize)
         {
@@ -73,7 +78,8 @@ public sealed partial class MainWindow
             return;
         }
 
-        foreach (var achievement in achievements.Skip(frontierAchievementPage * pageSize).Take(pageSize))
+        var start = frontierAchievementPage * pageSize;
+        foreach (var achievement in achievements.AsSpan(start, Math.Min(pageSize, achievements.Length - start)))
         {
             var earned = achievement.Completed;
             var expanded = expandedFrontierAchievementId == achievement.Id;
@@ -101,6 +107,17 @@ public sealed partial class MainWindow
         frontierAchievementView = view;
         frontierAchievementPage = 0;
         expandedFrontierAchievementId = null;
+    }
+
+    private FrontierAchievementDto[] GetFrontierGoals(List<FrontierAchievementDto> achievements)
+    {
+        if (!ReferenceEquals(frontierGoalsSource, achievements) || frontierGoalsView != frontierAchievementView)
+        {
+            frontierGoalsSource = achievements;
+            frontierGoalsView = frontierAchievementView;
+            frontierGoals = FilterFrontierAchievements(achievements, frontierGoalsView);
+        }
+        return frontierGoals;
     }
 
     private static FrontierAchievementDto[] FilterFrontierAchievements(IEnumerable<FrontierAchievementDto> achievements, FrontierAchievementView view)

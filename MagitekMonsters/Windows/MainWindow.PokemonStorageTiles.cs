@@ -87,8 +87,10 @@ public sealed partial class MainWindow
             {
                 var image = Math.Min(Math.Min(size.X, size.Y) - 4 * scale, 68 * scale);
                 image = Math.Max(1, image);
-                DrawIcon(pokemon.Appearance, pokemon.Shiny, min + (size - new Vector2(image)) / 2, new Vector2(image));
-                var genderWidth = DrawStorageGenderMark(pokemon, min, size, scale, skin);
+                DrawIcon(pokemon, min + (size - new Vector2(image)) / 2, new Vector2(image));
+                var genderWidth = DrawStorageGenderMark(pokemon, min, size, scale);
+                if (!marked && pokemon.HeldItem.Length > 0 && size.Y >= 35 * scale)
+                    EmeraldUi.Draw("held", new(min.X + 3 * scale, min.Y + size.Y - 17 * scale), new(14 * scale));
                 var marks = (pokemon.Shiny ? "★" : "") + (pokemon.Favorite ? "F" : "") + (pokemon.FusionHostId.Length > 0 ? "L" : "") + (pokemon.TradeLockId is not null ? " T" : "");
                 if (marks.Length > 0)
                 {
@@ -143,6 +145,7 @@ public sealed partial class MainWindow
             ImGui.TextUnformatted($"{pokemon.Nickname} / {pokemon.DisplaySpecies} / Lv. {pokemon.Level}{(gender is { } mark ? $" / {mark.Label}" : "")}");
             if (swapTarget && swap is { } source) ImGui.TextColored(CompanionAccent, $"Click to swap with {source.Name}");
             ImGui.TextUnformatted($"{string.Join(" / ", pokemon.Types)} / {pokemon.Ability}");
+            if (pokemon.HeldItem.Length > 0) ImGui.TextUnformatted($"Holding {ItemLabel(pokemon.HeldItem)}");
             ImGui.TextUnformatted($"{(pokemon.MintNature.Length > 0 ? pokemon.MintNature : pokemon.Nature)} / IV {StorageBrowser.IvTotal(pokemon)}/186 / {StorageBrowser.PerfectIvs(pokemon)} perfect");
             var copies = inventory.Duplicates.GetValueOrDefault(StorageBrowser.Variant(pokemon));
             if (copies > 1) ImGui.TextColored(CompanionAccent, $"{copies} owned copies");
@@ -162,11 +165,10 @@ public sealed partial class MainWindow
             ImGui.EndTooltip();
         }
 
-        private static float DrawStorageGenderMark(PokemonDto pokemon, Vector2 origin, Vector2 size, float scale, BoxSkinArt? skin = null)
+        private static float DrawStorageGenderMark(PokemonDto pokemon, Vector2 origin, Vector2 size, float scale)
         {
             if (PokemonGenderMark(pokemon.Gender) is not { } mark) return 0;
             var edge = Math.Min(16 * scale, Math.Min(size.X, size.Y) * .4f);
-            if (skin is not null) mark = mark with { Color = pokemon.Gender == "F" ? skin.Female : skin.Male };
             DrawPokemonGenderMark(mark, origin + new Vector2(2 * scale), edge);
             return edge + 2 * scale;
         }
@@ -218,14 +220,31 @@ public sealed partial class MainWindow
                 ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(4 * scale));
                 if (ImGui.BeginTable("StorageBoxThumbnails", columns, ImGuiTableFlags.SizingStretchSame))
                 {
-                    foreach (var number in boxes)
+                    var thumbnailHeight = 148 * scale;
+                    var rowHeight = thumbnailHeight + 2 * ImGui.GetStyle().CellPadding.Y;
+                    var clipper = ImGui.ImGuiListClipper();
+                    try
                     {
-                        ImGui.TableNextColumn(); ImGui.PushID(number);
-                        var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), 148 * scale);
-                        if (ImGui.IsRectVisible(size)) DrawStorageBoxThumbnail(number, overviewGroups.GetValueOrDefault(number), size);
-                        else ImGui.Dummy(size);
-                        ImGui.PopID();
+                        clipper.Begin((boxes.Length + columns - 1) / columns, rowHeight);
+                        while (clipper.Step())
+                        for (var row = clipper.DisplayStart; row < clipper.DisplayEnd; row++)
+                        {
+                            ImGui.TableNextRow();
+                            var start = row * columns;
+                            var end = Math.Min(start + columns, boxes.Length);
+                            for (var index = start; index < end; index++)
+                            {
+                                ImGui.TableSetColumnIndex(index - start);
+                                var number = boxes[index];
+                                ImGui.PushID(number);
+                                var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), thumbnailHeight);
+                                if (ImGui.IsRectVisible(size)) DrawStorageBoxThumbnail(number, overviewGroups.GetValueOrDefault(number), size);
+                                else ImGui.Dummy(size);
+                                ImGui.PopID();
+                            }
+                        }
                     }
+                    finally { clipper.Destroy(); }
                     ImGui.EndTable();
                 }
                 ImGui.PopStyleVar();
@@ -271,7 +290,7 @@ public sealed partial class MainWindow
                 draw.AddRectFilled(start, start + cell, ImGui.GetColorU32(skin?.SlotColor(slots[index] is not null) ?? StorageSlot), 2 * scale);
                 if (slots[index] is not { } entry) continue;
                 var image = Math.Max(1, Math.Min(cell.X, cell.Y));
-                DrawIcon(entry.Appearance, entry.Shiny, start + (cell - new Vector2(image)) / 2, new Vector2(image));
+                DrawIcon(entry, start + (cell - new Vector2(image)) / 2, new Vector2(image));
             }
             if (hovered)
             {
@@ -336,8 +355,9 @@ public sealed partial class MainWindow
                 else if (swapTarget) draw.AddRect(min, min + size, ImGui.GetColorU32(hovered ? CompanionAccent : CompanionAccent with { W = 0.55f }), 4 * scale);
                 var artHeight = Math.Max(1, size.Y - ImGui.GetTextLineHeight() - 6 * scale);
                 var image = Math.Max(1, Math.Min(44 * scale, Math.Min(size.X - 8 * scale, artHeight)));
-                DrawIcon(pokemon.Appearance, pokemon.Shiny, min + new Vector2((size.X - image) / 2, 2 * scale + (artHeight - image) / 2), new Vector2(image));
+                DrawIcon(pokemon, min + new Vector2((size.X - image) / 2, 2 * scale + (artHeight - image) / 2), new Vector2(image));
                 DrawStorageGenderMark(pokemon, min, size, scale);
+                DrawHeldMark(pokemon.HeldItem, min + new Vector2(0, 2 * scale), new(size.X - 3 * scale, artHeight));
                 var label = $"Lv. {pokemon.Level}";
                 draw.AddText(min + new Vector2(Math.Max(0, (size.X - ImGui.CalcTextSize(label).X) / 2), size.Y - ImGui.GetTextLineHeight() - 2 * scale), ImGui.GetColorU32(CompanionMuted), label);
                 var restriction = Restriction?.Invoke(pokemon);

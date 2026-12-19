@@ -132,7 +132,7 @@ public sealed partial class MainWindow
                     {
                         if (DrawAccentSmallButton("Open in PC Storage", CompanionAccent)) PreviewBoxSkin(item.Id, fromExchange: true);
                     }
-                    else if (DrawAccentSmallButton("Open card appearance", CompanionAccent)) OpenCardAppearance();
+                    else if (DrawAccentSmallButton("Open card editor", CompanionAccent)) OpenCardAppearance(item.Category, item.Id);
                     return;
                 }
                 var quote = MartCatalog.Quote(item, owned, 1, balance);

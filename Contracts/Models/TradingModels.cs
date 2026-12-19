@@ -4,6 +4,7 @@ namespace MagitekMonsters.Models;
 
 public sealed class TradingSnapshotDto
 {
+    public string? ChangeId { get; set; }
     public TradeSessionDto? Active { get; set; }
     public WonderDepositDto? Wonder { get; set; }
     public List<TradeReceiptDto> Receipts { get; set; } = [];

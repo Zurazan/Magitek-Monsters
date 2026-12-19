@@ -7,7 +7,7 @@ using MagitekMonsters.Models;
 
 namespace MagitekMonsters.Services;
 
-public enum SavedTeamMemberState { Ready, Empty, Missing, FusionLocked }
+public enum SavedTeamMemberState { Ready, Empty, Missing, FusionLocked, TradeLocked }
 public sealed record SavedTeamMember(int Slot, PokemonDto? Pokemon, SavedTeamMemberState State);
 public sealed record SavedTeamView(TeamPresetDto Preset, IReadOnlyList<SavedTeamMember> Members,
     bool Current, bool Complete, bool CanLoad, string Status, string? Problem);
@@ -34,19 +34,22 @@ public static class SavedTeams
         {
             if (index >= ids.Count) return new SavedTeamMember(index + 1, null, SavedTeamMemberState.Empty);
             if (find(ids[index]) is not { } pokemon) return new SavedTeamMember(index + 1, null, SavedTeamMemberState.Missing);
-            return new SavedTeamMember(index + 1, pokemon, pokemon.FusionHostId.Length > 0 ? SavedTeamMemberState.FusionLocked : SavedTeamMemberState.Ready);
+            return new SavedTeamMember(index + 1, pokemon, pokemon.FusionHostId.Length > 0 ? SavedTeamMemberState.FusionLocked
+                : pokemon.TradeLockId is not null ? SavedTeamMemberState.TradeLocked : SavedTeamMemberState.Ready);
         }).ToList();
         var valid = ids.Count is >= 1 and <= 6 && ids.Distinct().Count() == ids.Count;
         var missing = members.Count(entry => entry.State == SavedTeamMemberState.Missing);
         var fused = members.Count(entry => entry.State == SavedTeamMemberState.FusionLocked);
-        var complete = valid && missing == 0 && fused == 0;
+        var reserved = members.Count(entry => entry.State == SavedTeamMemberState.TradeLocked);
+        var complete = valid && missing == 0 && fused == 0 && reserved == 0;
         var current = complete && ids.SequenceEqual(party);
         var storedAfterLoading = ownedCount - ids.Count;
         var full = complete && storedAfterLoading > StorageBrowser.BoxCount * StorageBrowser.BoxCapacity;
         var problem = !valid ? "This preset needs 1-6 different Pokémon. Replace it with your current party to repair it."
-            : missing > 0 || fused > 0 ? string.Join(" / ", new[] {
+            : missing > 0 || fused > 0 || reserved > 0 ? string.Join(" / ", new[] {
                 missing > 0 ? $"{missing} missing Pokémon" : null,
-                fused > 0 ? $"{fused} fusion-locked Pokémon" : null }.OfType<string>())
+                fused > 0 ? $"{fused} fusion-locked Pokémon" : null,
+                reserved > 0 ? $"{reserved} Pokémon reserved for trading" : null }.OfType<string>())
             : full ? "Free PC space before loading a smaller team." : null;
         var boxed = members.Count(entry => entry.State == SavedTeamMemberState.Ready && entry.Pokemon?.PartySlot is null);
         var status = current ? "Current party" : problem ?? $"Ready / {ids.Count}/6 members{(boxed > 0 ? $" / {boxed} from PC" : "")}";

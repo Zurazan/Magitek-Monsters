@@ -14,14 +14,18 @@ public sealed record SanctuaryEntry(LegendaryBossDto Boss, string Name, string[]
 
 public sealed class SanctuaryCatalog
 {
-    public static readonly string[] Availability = ["All Sanctuaries", "Unlocked", "Permit needed", "Not defeated"];
-    public static readonly string[] Categories = ["All Pokémon", "Legendary", "Mythical"];
+    public const int PageSize = 7;
+    public static readonly string[] Availability = ["All permits", "Unlocked", "Need permit", "Undefeated"];
+    public static readonly string[] Categories = ["All bosses", "Legendary", "Mythical"];
     private TrainerSnapshotDto? trainerSource;
     private IReadOnlyList<LegendaryBossDto>? bossSource;
     private IReadOnlyList<SanctuaryEntry> entries = [];
     private IReadOnlyList<SanctuaryEntry>? filtered;
     private string? search;
     private int availability, category;
+
+    public static string Name(LegendaryBossDto boss) => boss.GameType == "doubles"
+        ? string.Join(" & ", boss.TeamSpecies.Select(SpeciesDisplayCatalog.Name)) : SpeciesDisplayCatalog.Name(boss.Species);
 
     public IReadOnlyList<SanctuaryEntry> Read(TrainerSnapshotDto trainer, IReadOnlyList<LegendaryBossDto> bosses)
     {
@@ -31,8 +35,7 @@ public sealed class SanctuaryCatalog
         var defeated = trainer.Legendary.DefeatedBossIds.ToHashSet(StringComparer.Ordinal);
         var forms = trainer.Pokedex.CaughtForms.Select(SpriteNames.Normalize).ToHashSet();
         var species = trainer.Pokedex.CaughtSpecies.Select(SpriteNames.Normalize).ToHashSet();
-        return entries = bosses.Select(boss => new SanctuaryEntry(boss, boss.GameType == "doubles"
-                ? string.Join(" & ", boss.TeamSpecies.Select(SpeciesDisplayCatalog.Name)) : SpeciesDisplayCatalog.Name(boss.Species),
+        return entries = bosses.Select(boss => new SanctuaryEntry(boss, Name(boss),
             boss.GameType == "doubles" ? boss.TeamSpecies.SelectMany(member => SpeciesDisplayCatalog.Get(member)?.Types ?? []).Distinct().ToArray()
                 : SpeciesDisplayCatalog.Get(boss.Species)?.Types ?? [], boss.Final ? trainer.Legendary.MewAvailable : permits.Contains(boss.Id),
             defeated.Contains(boss.Id), boss.CaptureSpecies.Count > 0
@@ -47,6 +50,7 @@ public sealed class SanctuaryCatalog
         search = query; availability = available; category = kind;
         return filtered = entries.Where(entry => (query.Length == 0 || entry.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || entry.Boss.Species.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || entry.Types.Any(type => type.Contains(query, StringComparison.OrdinalIgnoreCase))
                 || entry.CaptureSpecies.Any(capture => SpeciesDisplayCatalog.Name(capture).Contains(query, StringComparison.OrdinalIgnoreCase)
                     || capture.Contains(query, StringComparison.OrdinalIgnoreCase)))
             && (kind == 0 || entry.Category == Categories[Math.Clamp(kind, 0, Categories.Length - 1)])

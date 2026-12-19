@@ -20,10 +20,13 @@ public static class AchievementArtwork
             return "items/" + crystal + "-z--bag.png";
         var ribbon = id switch
         {
+            "podium-gold" => "masterrank", "podium-silver" => "victory", "podium-bronze" => "winning",
             "champion:hoenn" => "championg6hoenn", "champion:sinnoh" => "championsinnoh", "champion:kalos" => "championkalos",
             "champion:alola" => "championalola", "champion:galar" => "championgalar", "champion:paldea" => "championpaldea",
             "champion:blueberry" => "championnational", "champion:kanto" or "champion:johto" or "champion:unova" => "championg3",
             "partner" => "bestfriends",
+            _ when id.StartsWith("community:", StringComparison.Ordinal) => "victory",
+            "habitat:field-researcher" => "classic", "habitat:eorzean-naturalist" => "national", "habitat:master-ecologist" => "abilityworld",
             "frontier:accessible-7" => "ability", "frontier:accessible-14" => "abilitygreat", "frontier:accessible-21" => "abilitydouble",
             "frontier:accessible-28" => "abilitymulti", "frontier:accessible-49" => "abilitypair", "frontier:accessible-70" => "abilityworld",
             "frontier:standard-7" => "winning", "frontier:standard-14" => "victory", "frontier:standard-21" => "battlerskillful",

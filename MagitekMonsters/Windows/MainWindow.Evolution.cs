@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Plugin.Services;
@@ -11,16 +12,20 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private const int TravelReportSeconds = 20;
+    private const int HabitatRetrySeconds = 10;
+    private const double MaxEvolutionTravel = 100_000;
     private Vector3? lastTravelPosition;
     private uint lastTravelTerritory;
-    private string travelPartyKey = string.Empty;
+    private object? travelPartySource;
+    private string[] travelIds = [];
     private double travelDistance;
     private DateTimeOffset nextTravelReport = DateTimeOffset.MinValue;
-    private volatile bool travelReportBusy;
-    private volatile bool evolutionHabitatBusy;
+    private bool travelReportBusy;
+    private bool evolutionHabitatBusy;
     private DateTimeOffset nextEvolutionHabitatRead = DateTimeOffset.MinValue;
     private sealed record TravelBatch(string Id, string[] PokemonIds, double Distance);
-    private volatile TravelBatch? pendingTravel;
+    private TravelBatch? pendingTravel;
     private string? CurrentEvolutionTheme => loadedTerritory == Plugin.ClientState.TerritoryType ? habitat?.ThemeId : null;
 
     private void TrackEvolutionTravel(IFramework framework)
@@ -37,67 +42,109 @@ public sealed partial class MainWindow
         if (CurrentEvolutionTheme is null && !evolutionHabitatBusy && now >= nextEvolutionHabitatRead)
         {
             evolutionHabitatBusy = true;
-            nextEvolutionHabitatRead = now.AddSeconds(10);
+            nextEvolutionHabitatRead = now.AddSeconds(HabitatRetrySeconds);
             var context = CurrentTerritoryContext(territory);
             _ = ReadEvolutionHabitat(territory, context);
         }
-        var ids = trainer.Party.Select(pokemon => pokemon.Id).Order().ToArray();
-        var partyKey = string.Join(",", ids);
-        if (partyKey != travelPartyKey) travelDistance = 0;
-        if (lastTravelPosition.HasValue && territory == lastTravelTerritory && partyKey == travelPartyKey)
+        if (!ReferenceEquals(travelPartySource, trainer.Party))
+        {
+            var current = trainer.Party.Select(pokemon => pokemon.Id).Order().ToArray();
+            if (!current.SequenceEqual(travelIds))
+            {
+                lastTravelPosition = null;
+                travelDistance = 0;
+            }
+            travelIds = current;
+            travelPartySource = trainer.Party;
+        }
+        if (lastTravelPosition.HasValue && territory == lastTravelTerritory)
         {
             var distance = Vector3.Distance(lastTravelPosition.Value, player.Position);
             if (float.IsFinite(distance) && distance < 30) travelDistance += distance;
         }
         lastTravelPosition = player.Position;
         lastTravelTerritory = territory;
-        travelPartyKey = partyKey;
-        if (travelReportBusy || now < nextTravelReport || ids.Length == 0) return;
-        nextTravelReport = now.AddSeconds(20);
-        if (pendingTravel is null && travelDistance >= 1)
-        {
-            pendingTravel = new TravelBatch(Guid.NewGuid().ToString(), ids, Math.Min(1000, travelDistance));
-            travelDistance = 0;
-        }
-        if (pendingTravel is { } batch)
-        {
-            travelReportBusy = true;
-            _ = ReportEvolutionTravel(batch);
-        }
+        SendEvolutionTravel(now);
     }
 
-    private async Task ReadEvolutionHabitat(uint territory, TerritoryContextInfo context)
+    private void SendEvolutionTravel(DateTimeOffset now)
     {
-        var session = sessionResponses.Generation;
-        try
+        if (travelReportBusy || now < nextTravelReport || trainer is null) return;
+        if (pendingTravel is null)
         {
-            var result = await InSession(plugin.Api.GetHabitat(territory, context.LocalizedName, context.EnglishName, context.RegionName, context.ZoneName, disposeCancellation.Token));
-            backgroundResults.Enqueue(() =>
+            if (travelIds.Length == 0 || travelDistance < 1) return;
+            if (trainer.Party.All(pokemon => pokemon.EvolutionProgress is { Travelled: >= MaxEvolutionTravel }))
             {
-                if (sessionResponses.IsCurrent(session)) ApplyHabitat(territory, result);
-            });
+                travelDistance = 0;
+                nextTravelReport = now.AddSeconds(TravelReportSeconds);
+                return;
+            }
+            pendingTravel = new TravelBatch(Guid.NewGuid().ToString(), travelIds, Math.Min(1000, travelDistance));
+            travelDistance -= pendingTravel.Distance;
         }
-        catch (StaleSessionException) { }
-        catch (Exception exception) { Plugin.Log.Debug(exception, "Evolution territory lookup failed."); }
-        finally { backgroundResults.Enqueue(() => { if (sessionResponses.IsCurrent(session)) evolutionHabitatBusy = false; }); }
+        travelReportBusy = true;
+        nextTravelReport = now.AddSeconds(TravelReportSeconds);
+        _ = ReportEvolutionTravel(pendingTravel);
     }
 
-    private async Task ReportEvolutionTravel(TravelBatch batch)
+    private Task ReadEvolutionHabitat(uint territory, TerritoryContextInfo context) =>
+        RunEvolutionRequest(async token =>
+        {
+            var result = await plugin.Api.GetHabitat(territory, context.LocalizedName, context.EnglishName, context.RegionName, context.ZoneName, token);
+            return () => ApplyHabitat(territory, result);
+        }, () => evolutionHabitatBusy = false, exception =>
+        {
+            ExtendRetry(ref nextEvolutionHabitatRead, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, exception, HabitatRetrySeconds));
+            Plugin.Log.Debug(exception, "Evolution territory lookup failed.");
+        });
+
+    private Task ReportEvolutionTravel(TravelBatch batch) =>
+        RunEvolutionRequest(async token =>
+        {
+            var previous = trainer;
+            var receipt = await plugin.Api.RecordEvolutionTravel(batch.Id, batch.PokemonIds, batch.Distance, token);
+            return () =>
+            {
+                pendingTravel = null;
+                if (receipt is not { ChangeId: { } change, Progress.Count: > 0 }
+                    || previous is null || !ReferenceEquals(trainer, previous) || busy || backgroundRefreshing) return;
+                foreach (var (id, distance) in receipt.Progress)
+                {
+                    if (previous.Party.FirstOrDefault(p => p.Id == id)?.EvolutionProgress is not { } saved) return;
+                    saved.Travelled = Math.Max(saved.Travelled, distance);
+                }
+                refreshState.CoverTrainerChange(change);
+            };
+        }, () => travelReportBusy = false, exception =>
+        {
+            if (exception is ApiException { StatusCode: 400 or 404 or 409 })
+                pendingTravel = null;
+            else
+                ExtendRetry(ref nextTravelReport, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, exception, TravelReportSeconds));
+            Plugin.Log.Debug(exception, "Evolution travel report failed.");
+        });
+
+    private async Task RunEvolutionRequest(Func<CancellationToken, Task<Action>> request, Action complete, Action<Exception> failed)
     {
         var session = sessionResponses.Generation;
-        try
-        {
-            await InSession(plugin.Api.RecordEvolutionTravel(batch.Id, batch.PokemonIds, batch.Distance, disposeCancellation.Token));
-            pendingTravel = null;
-        }
+        Action? apply = null;
+        Exception? failure = null;
+        try { apply = await InSession(request(disposeCancellation.Token)); }
         catch (StaleSessionException) { }
-        catch (ApiException exception) when (exception.StatusCode is 400 or 404 or 409)
+        catch (Exception exception) { failure = exception; }
+        backgroundResults.Enqueue(() =>
         {
-            pendingTravel = null;
-            Plugin.Log.Debug(exception, "Evolution travel batch discarded.");
-        }
-        catch (Exception exception) { Plugin.Log.Debug(exception, "Evolution travel report failed."); }
-        finally { if (sessionResponses.IsCurrent(session)) travelReportBusy = false; }
+            if (!sessionResponses.IsCurrent(session) || disposeCancellation.IsCancellationRequested) return;
+            complete();
+            if (failure is ApiException { StatusCode: 401 })
+            {
+                Disconnect(false);
+                SetStatus("Your session expired. Sign in again.", true);
+            }
+            else if (failure is ApiException { StatusCode: 426 } update) plugin.Api.Update.Require(update.Message);
+            else if (failure is not null) failed(failure);
+            else apply?.Invoke();
+        });
     }
 
     private void DrawEvolutionCare(PokemonDto pokemon)

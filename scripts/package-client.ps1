@@ -1,11 +1,13 @@
 param(
     [string]$Repository = 'Zurazan/Magitek-Monsters',
-    [string]$SourceCommit = ''
+    [string]$SourceCommit = '',
+    [string]$DalamudArchiveSha256 = ''
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Repository -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$' -or $Repository.Contains('..')) { throw 'Invalid repository.' }
 if ($SourceCommit -and $SourceCommit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid source commit.' }
+if ($DalamudArchiveSha256 -and $DalamudArchiveSha256 -notmatch '^[a-f0-9]{64}$') { throw 'Invalid Dalamud archive hash.' }
 $root = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $root 'MagitekMonsters/bin/Release'
 $output = Join-Path $root '.artifacts/client'
@@ -60,7 +62,7 @@ foreach ($variants in $assets.pokemon.PSObject.Properties.Value) {
     }
 }
 foreach ($asset in $assets.files) {
-    if ($asset.path -notmatch '^(items/(gen\d+/)?[^/]+\.png|pokemon/(shiny/)?[^/]+\.png|overrides/items/[^/]+\.png|types/generation-viii/brilliant-diamond-shining-pearl/\d+\.png|badges/\d+\.png|ribbons/ribbon[a-z0-9]+\.png|effects/[a-z0-9-]+\.png)$') { throw 'Unexpected graphics path.' }
+    if ($asset.path -notmatch '^(items/[a-z0-9-]+-z--bag\.png|pokemon/(?:front|back)/(?:shiny/)?[a-z0-9-]+\.png|types/emerald/(?:tera/)?[a-z]+\.png|badges/\d+\.png|ribbons/ribbon[a-z0-9]+\.png)$') { throw 'Unexpected graphics path.' }
     $name = 'Graphics/' + $asset.path
     $source = Join-Path $release $name
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $asset.sha256) { throw "Asset hash mismatch: $name" }
@@ -116,5 +118,6 @@ Move-Item -LiteralPath $temporary -Destination $zip -Force
 [IO.File]::WriteAllText((Join-Path $output 'repo.json'), (ConvertTo-Json -InputObject @($store) -Depth 10), $utf8)
 Copy-Item -LiteralPath (Join-Path $root 'icon.png') -Destination (Join-Path $output 'icon.png') -Force
 $record = @{ kind='magitekmonsters-client-upload'; status='ready'; version=$version; repository=$repositoryUrl; repoBranch='repo'; contentBranch='main'; repoUrl="https://raw.githubusercontent.com/$Repository/repo/repo.json"; downloadUrl=$downloadUrl; apiLevel=$manifest.DalamudApiLevel; builtAt=$builtAt.ToString('O'); zipFile=$zipName; assetName=$assetName; zipEntries=$files.Count+1; zipBytes=(Get-Item -LiteralPath $zip).Length; sha256=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant(); sourceCommit=$SourceCommit }
+if ($DalamudArchiveSha256) { $record.dalamudArchiveSha256 = $DalamudArchiveSha256.ToLowerInvariant() }
 [IO.File]::WriteAllText((Join-Path $output 'upload-manifest.json'), ($record | ConvertTo-Json), $utf8)
 Write-Output "Checked client package: $zip"

@@ -7,7 +7,8 @@ using System.Text.Json;
 
 namespace MagitekMonsters.Services;
 
-public sealed record SpeciesDisplay(string Name, string BaseSpecies, string Form, string[] Types, int DexNumber);
+public sealed record SpeciesDisplay(string Name, string BaseSpecies, string Form, string[] Types, int DexNumber, Dictionary<string, int> BaseStats);
+public sealed record NatureDisplay(string Name, string? Plus, string? Minus);
 public sealed record MegaEvolutionDisplay(string Species, string BaseSpecies, string[] Sources, string ItemId,
     string ItemName, string Move, string Ability, string Requirement);
 
@@ -15,15 +16,19 @@ public static class SpeciesDisplayCatalog
 {
     private static readonly DisplayFile Catalog = Load();
     private static readonly Dictionary<string, SpeciesDisplay> Entries = Catalog.Species.ToDictionary(entry => SpriteNames.Normalize(entry.Name));
+    private static readonly Dictionary<string, NatureDisplay> Natures = Catalog.Natures.ToDictionary(entry => entry.Name, StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, MegaEvolutionDisplay[]> MegasBySpecies = Catalog.MegaEvolutions
+        .GroupBy(route => SpriteNames.Normalize(route.BaseSpecies))
+        .ToDictionary(group => group.Key, group => group.ToArray());
+    public static NatureDisplay? Nature(string name) => Natures.GetValueOrDefault(name);
     public static SpeciesDisplay? Get(string species) => Entries.GetValueOrDefault(SpriteNames.Normalize(species));
     public static IReadOnlyList<MegaEvolutionDisplay> MegaEvolutions => Catalog.MegaEvolutions;
-    public static IEnumerable<MegaEvolutionDisplay> Megas(string species) => Catalog.MegaEvolutions.Where(entry =>
-        SpriteNames.Normalize(entry.BaseSpecies) == SpriteNames.Normalize(Get(species)?.BaseSpecies ?? species));
+    public static IReadOnlyList<MegaEvolutionDisplay> Megas(string species) =>
+        MegasBySpecies.GetValueOrDefault(SpriteNames.Normalize(Get(species)?.BaseSpecies ?? species), []);
     public static bool MegaMatches(MegaEvolutionDisplay route, string species, string ability, IEnumerable<string> moves) =>
         route.Sources.Any(source => SpriteNames.Normalize(source) == SpriteNames.Normalize(species))
         && (route.Ability.Length == 0 || route.Ability.Equals(ability, StringComparison.OrdinalIgnoreCase))
         && (route.Move.Length == 0 || moves.Any(move => SpriteNames.Normalize(move) == SpriteNames.Normalize(route.Move)));
-    public static string HabitatDescription(string themeId) => Catalog.Habitats.GetValueOrDefault(themeId, "");
 
     public static string Name(string species)
     {
@@ -49,5 +54,5 @@ public static class SpeciesDisplayCatalog
                ?? throw new InvalidDataException("Species display data is invalid.");
     }
 
-    private sealed record DisplayFile(SpeciesDisplay[] Species, Dictionary<string, string> Habitats, MegaEvolutionDisplay[] MegaEvolutions);
+    private sealed record DisplayFile(SpeciesDisplay[] Species, MegaEvolutionDisplay[] MegaEvolutions, NatureDisplay[] Natures);
 }

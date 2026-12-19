@@ -7,17 +7,23 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private static unsafe void DrawTrainerTitle(string text, string titleId, float width, Vector4 fallback)
+    private static void DrawTrainerTitle(string text, string titleId, float width, Vector4 fallback)
+    {
+        var start = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(Math.Max(1, width), ImGui.GetTextLineHeight()));
+        if (!ImGui.IsItemVisible()) return;
+        DrawTrainerTitleAt(text, titleId, start, width, fallback);
+        if (ImGui.IsItemHovered() && ImGui.CalcTextSize(text).X > width) ImGui.SetTooltip(text);
+    }
+
+    private static unsafe void DrawTrainerTitleAt(string text, string titleId, Vector2 start, float width, Vector4 fallback)
     {
         if (!TrainerTitleStyle.TryGet(titleId, out var style))
         {
-            DrawClippedText(text, width, fallback);
+            CardText(text, start, width, fallback);
             return;
         }
-        var start = ImGui.GetCursorScreenPos();
         var size = new Vector2(Math.Max(1, width), ImGui.GetTextLineHeight());
-        ImGui.Dummy(size);
-        if (!ImGui.IsItemVisible()) return;
         var radius = style.Glow.W > 0 ? Math.Max(1, ImGui.GetFontSize() / 17f) : 0;
         var draw = ImGui.GetWindowDrawList();
         var edge = radius * 2;
@@ -51,6 +57,5 @@ public sealed partial class MainWindow
                 | ((uint)(color.Y + 0.5f) << 8) | ((uint)(color.Z + 0.5f) << 16);
         }
         draw.PopClipRect();
-        if (ImGui.IsItemHovered() && textWidth > width) ImGui.SetTooltip(text);
     }
 }

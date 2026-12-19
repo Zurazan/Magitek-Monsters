@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using MagitekMonsters.Services;
@@ -17,29 +16,22 @@ public sealed partial class MainWindow
         {
             if (moveEffectFrame is not { Balls: [{ CaptureShakes: not null } ball] }) return null;
             if (CaptureResultVisible) return ball.Caught ? "Caught!" : "Broke free!";
-            var name = itemCatalog.FirstOrDefault(item => item.Id == ball.BallId)?.Name ?? "Poké Ball";
+            var name = CatalogItem(ball.BallId)?.Name ?? "Poké Ball";
             return $"Threw a {name}!";
         }
     }
 
-    private void DrawBallAnimationActor(int slot, string species, bool shiny, Vector2 size, BattleBallCue[] balls, float progress)
+    private static float DrawBallAnimationActor(int slot, Vector2 center, Vector2 size, BattleBallCue[] balls, float progress)
     {
-        var center = ImGui.GetCursorScreenPos() + size / 2;
-        MarkMoveEffectActor(slot, center, size.X);
         foreach (var ball in balls)
         {
             if (ball.Slot != slot) continue;
-            ImGui.Dummy(size);
             var time = progress * ball.Duration;
             if (ball.EffectId is not null)
                 SendOutEffectArtwork.Draw(ImGui.GetWindowDrawList(), ball.EffectId, center, Math.Min(size.X, size.Y) * .63f, BallReleasePhase(ball, time));
-            var fraction = BallSpriteFraction(ball, time);
-            if (fraction <= .01f || GetBattleSprite(species, shiny) is not { } sprite) return;
-            var fitted = size * Mix(.18f, 1, fraction);
-            DrawFittedSpriteAt(sprite.Texture, sprite.Region, center - fitted / 2, fitted, BallTint(Vector4.One, fraction));
-            return;
+            return BallSpriteFraction(ball, time);
         }
-        DrawPokemonBattleImage(species, shiny, size);
+        return 1;
     }
 
     private static float BallSpriteFraction(BattleBallCue ball, float time)
@@ -81,7 +73,7 @@ public sealed partial class MainWindow
             var retract = Math.Clamp(time / BattleBallCue.RecallTime, 0, 1);
             DrawBallFlash(draw, center, size * .77f, retract, CompanionAccent);
             var travel = Ease((retract - .29f) / .71f);
-            DrawBallImage(draw, recalled, BallArc(center, origin, travel, size * .48f), size * .88f, -side * travel * 2.2f, 1 - .55f * travel);
+            DrawBallImage(draw, recalled, BallArc(center, origin, travel, size * .48f), size * .88f, -side * travel * 2.2f, 1 - .55f * travel, 1 - retract * 1.8f);
             return;
         }
 
@@ -93,7 +85,9 @@ public sealed partial class MainWindow
         }
         else
         {
-            DrawBallFlash(draw, center, size, BallReleasePhase(ball, time), CompanionAccent);
+            var phase = BallReleasePhase(ball, time);
+            DrawBallImage(draw, ball.BallId, center, size, 0, 1 - phase, phase * 2 + .34f);
+            DrawBallFlash(draw, center, size, phase, CompanionAccent);
         }
     }
 
@@ -116,7 +110,7 @@ public sealed partial class MainWindow
             var shake = Math.Max(0, elapsed - .07f) / BattleBallCue.ShakeTime;
             var motion = MathF.Sin((shake - MathF.Floor(shake)) * MathF.Tau) * .32f;
             DrawBallFlash(moveEffectLayer, center, size * .9f, elapsed / .12f, CompanionAccent);
-            DrawBallImage(moveEffectLayer, ball.BallId, settled + new Vector2(motion * size * .14f, 0), size, motion, 1);
+            DrawBallImage(moveEffectLayer, ball.BallId, settled + new Vector2(motion * size * .14f, 0), size, motion, 1, 1 - elapsed / .07f);
             return;
         }
 
@@ -126,28 +120,22 @@ public sealed partial class MainWindow
             var click = MathF.Sin(Math.Clamp(result * 3, 0, 1) * MathF.PI);
             DrawBallImage(moveEffectLayer, ball.BallId, ground, size * (1 - click * .13f), 0, 1);
         }
+        else if (result < .5f) DrawBallImage(moveEffectLayer, ball.BallId, ground, size, 0, 1 - result * 2, result * 3);
         DrawBallFlash(moveEffectLayer, ball.Caught ? ground : center, size, result, ball.Caught ? PokemonGreen : PokemonOrange);
     }
 
-    private void DrawBallImage(ImDrawListPtr draw, string id, Vector2 center, float size, float rotation, float opacity)
+    private static void DrawBallImage(ImDrawListPtr draw, string id, Vector2 center, float size, float rotation, float opacity, float opening = 0)
     {
-        var path = ItemArtworkPath(id);
-        if (path.Length == 0 && id != "pokeball") path = ItemArtworkPath("pokeball");
-        if (path.Length > 0 && Plugin.TextureProvider?.GetFromFile(path).GetWrapOrDefault() is { } texture)
-        {
-            var (sin, cos) = MathF.SinCos(rotation);
-            var right = new Vector2(cos, sin) * (size / 2);
-            var down = new Vector2(-sin, cos) * (size / 2);
-            draw.AddImageQuad(texture.Handle, center - right - down, center + right - down, center + right + down,
-                center - right + down, Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY, BallTint(Vector4.One, opacity));
-            return;
-        }
-
-        var radius = size * .38f;
-        draw.AddCircleFilled(center, radius, BallTint(Vector4.One, opacity), 16);
-        draw.PathArcTo(center, radius, MathF.PI + rotation, MathF.Tau + rotation, 12);
-        draw.PathFillConvex(BallTint(PokemonRed, opacity));
-        draw.AddCircleFilled(center, radius * .25f, BallTint(CompanionSurface, opacity), 10);
+        if (EmeraldUi.Texture is not { } texture) return;
+        if (!EmeraldAtlas.Region("ball/" + id, opening, out var region)
+            && !EmeraldAtlas.Region("ball/pokeball", opening, out region)) return;
+        var uv0 = region.UvMin(texture.Width, texture.Height);
+        var uv1 = region.UvMax(texture.Width, texture.Height);
+        var (sin, cos) = MathF.SinCos(rotation);
+        var right = new Vector2(cos, sin) * (size / 2);
+        var down = new Vector2(-sin, cos) * (size / 2);
+        draw.AddImageQuad(texture.Handle, center - right - down, center + right - down, center + right + down,
+            center - right + down, uv0, new(uv1.X, uv0.Y), uv1, new(uv0.X, uv1.Y), BallTint(Vector4.One, opacity));
     }
 
     private static void DrawBallFlash(ImDrawListPtr draw, Vector2 center, float size, float progress, Vector4 color)

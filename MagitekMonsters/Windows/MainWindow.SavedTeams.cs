@@ -155,7 +155,11 @@ public sealed partial class MainWindow
                 DrawClippedText(member.Slot == 1 ? "Lead" : member.Slot.ToString(), width, CompanionMuted);
                 var image = Math.Max(1, Math.Min(44 * scale, width));
                 var origin = ImGui.GetCursorScreenPos();
-                if (member.Pokemon is { } pokemon) DrawPokemonIcon(pokemon.Appearance, pokemon.Shiny, new Vector2(image));
+                if (member.Pokemon is { } pokemon)
+                {
+                    DrawPokemonIcon(pokemon.Appearance, pokemon.Shiny, new Vector2(image), pokemon.Gender);
+                    DrawHeldMark(pokemon.HeldItem, origin, new(image));
+                }
                 else
                 {
                     ImGui.Dummy(new Vector2(image));
@@ -165,15 +169,15 @@ public sealed partial class MainWindow
                     draw.AddText(origin + (new Vector2(image) - ImGui.CalcTextSize(mark)) / 2,
                         ImGui.GetColorU32(member.State == SavedTeamMemberState.Missing ? PokemonOrange : CompanionMuted), mark);
                 }
-                var label = member.State switch { SavedTeamMemberState.Empty => "Empty", SavedTeamMemberState.Missing => "Missing", SavedTeamMemberState.FusionLocked => "Fused", _ => $"Lv{member.Pokemon!.Level}" };
-                DrawClippedText(label, width, member.State is SavedTeamMemberState.Missing or SavedTeamMemberState.FusionLocked ? PokemonOrange : CompanionMuted);
+                var label = member.State switch { SavedTeamMemberState.Empty => "Empty", SavedTeamMemberState.Missing => "Missing", SavedTeamMemberState.FusionLocked => "Fused", SavedTeamMemberState.TradeLocked => "Trade", _ => $"Lv{member.Pokemon!.Level}" };
+                DrawClippedText(label, width, member.State is SavedTeamMemberState.Missing or SavedTeamMemberState.FusionLocked or SavedTeamMemberState.TradeLocked ? PokemonOrange : CompanionMuted);
                 ImGui.EndGroup();
                 if (ImGui.IsItemHovered())
                 {
                     if (member.Pokemon is { } owned)
                     {
                         var location = owned.PartySlot is int slot ? $"Party slot {slot}" : $"Box {owned.BoxNumber}, slot {owned.BoxSlot}";
-                        ImGui.SetTooltip($"{owned.Nickname} / {owned.DisplaySpecies} / Lv. {owned.Level}\n{location}{(member.State == SavedTeamMemberState.FusionLocked ? "\nUnfuse this Pokémon before loading the team." : "")}");
+                        ImGui.SetTooltip($"{owned.Nickname} / {owned.DisplaySpecies} / Lv. {owned.Level}\n{location}{(member.State == SavedTeamMemberState.FusionLocked ? "\nUnfuse this Pokémon before loading the team." : member.State == SavedTeamMemberState.TradeLocked ? "\nReserved for trading." : "")}");
                     }
                     else ImGui.SetTooltip(member.State == SavedTeamMemberState.Empty ? "This team leaves this party slot empty." : "This Pokémon is missing or no longer belongs to you. Replace the saved team to repair it.");
                 }

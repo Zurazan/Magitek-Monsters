@@ -4,6 +4,8 @@ namespace MagitekMonsters.Models;
 
 public sealed class GiftInboxDto
 {
+    public string? Version { get; set; }
+    public bool Unchanged { get; set; }
     public int Unread { get; set; }
     public int Total { get; set; }
     public List<GiftReceiptDto> Entries { get; set; } = [];
