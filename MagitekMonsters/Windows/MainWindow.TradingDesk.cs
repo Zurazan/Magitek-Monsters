@@ -9,6 +9,8 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
+    private const string TradingUnlockMessage = "Clear the Rookie circuit in PvE League to unlock trading.";
+
     private void DrawTrading()
     {
         if (trainer is null) return;
@@ -18,6 +20,9 @@ public sealed partial class MainWindow
             ImGui.TextDisabled("Loading Trading...");
             return;
         }
+        if (trading.ReceiveLevelLimit is int limit)
+            TradeText(limit == 0 ? TradingUnlockMessage : $"You can receive Pokémon up to Lv. {limit}.",
+                limit == 0 ? PokemonOrange : CompanionMuted);
         var wide = ImGui.GetContentRegionAvail().X >= 650 * CompanionScale;
         if (ImGui.BeginTable("TradingDesk", wide ? 2 : 1, ImGuiTableFlags.SizingStretchProp))
         {
@@ -67,6 +72,7 @@ public sealed partial class MainWindow
         var scale = CompanionScale;
         if (trading!.Active is not { } active)
         {
+            if (trading.ReceiveLevelLimit == 0) return;
             ImGui.TextDisabled("Trainer UID or vanity code"); ImGui.SetNextItemWidth(-1);
             ImGui.InputTextWithHint("##TradeTrainer", "Enter a trainer code", ref tradeTrainerCode, 32);
             ImGui.BeginDisabled(busy);
@@ -103,7 +109,10 @@ public sealed partial class MainWindow
         if (DrawAccentSmallButton("Cancel trade", PokemonRed))
         { tradeCancellationId = active.Id; requestTradeCancellation = true; }
         ImGui.EndDisabled();
-        ImGui.BeginDisabled(busy || CollectionLocked || active.YouConfirmed || active.YourPokemon is null || active.TheirPokemon is null);
+        var overLimit = trading.ReceiveLevelLimit is > 0 && active.TheirPokemon?.Level > trading.ReceiveLevelLimit;
+        if (overLimit) TradeText("Your partner's offer exceeds your receiving level limit.", PokemonOrange);
+        ImGui.BeginDisabled(busy || CollectionLocked || trading.ReceiveLevelLimit == 0 || overLimit
+            || active.YouConfirmed || active.YourPokemon is null || active.TheirPokemon is null);
         if (DrawAccentButton(active.YouConfirmed ? "Waiting for partner" : "Review & confirm", new Vector2(-1, 32 * scale), PokemonGreen))
         { tradeConfirmationId = active.Id; tradeConfirmationRevision = active.Revision; requestTradeConfirmation = true; }
         ImGui.EndDisabled(); TradeText("Changing either offer clears both confirmations.", CompanionMuted);
@@ -124,6 +133,7 @@ public sealed partial class MainWindow
             TradeText("Keep playing. You can withdraw until matched. Your new Pokémon arrives in the same PC slot.", CompanionMuted);
             return;
         }
+        if (trading.ReceiveLevelLimit == 0) return;
         var selected = TradingSelection(true);
         if (selected is not null) DrawTradingPokemon(selected, "YOUR SELECTION");
         DrawTradingChoice(true);
@@ -136,6 +146,7 @@ public sealed partial class MainWindow
 
     private string? TradeOfferRestriction(PokemonDto? pokemon)
     {
+        if (trading?.ReceiveLevelLimit == 0) return TradingUnlockMessage;
         if (CollectionLocked) return "Finish your battle, run or matchmaking before offering Pokémon.";
         if (pokemon is null) return "Choose a Pokémon from your party or PC Storage.";
         if (pokemon.TradeLockId is not null) return "This Pokémon is already reserved for trading.";
@@ -149,7 +160,7 @@ public sealed partial class MainWindow
 
     private void DrawTradingChoice(bool wonder)
     {
-        ImGui.BeginDisabled(busy || CollectionLocked);
+        ImGui.BeginDisabled(busy || CollectionLocked || trading?.ReceiveLevelLimit == 0);
         if (DrawAccentSmallButton(wonder ? "Choose Pokémon##Wonder" : trading?.Active is null ? "Choose Pokémon##Direct" : "Change offer", CompanionAccent))
             OpenTradePicker(wonder);
         ImGui.EndDisabled();

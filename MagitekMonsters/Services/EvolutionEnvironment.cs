@@ -3,6 +3,7 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
 using Lumina.Excel.Sheets;
 using System.Collections.Generic;
+using System.Globalization;
 using MagitekMonsters.Models;
 
 namespace MagitekMonsters.Services;
@@ -15,10 +16,11 @@ public sealed record EvolutionEnvironment(int EorzeaMinute, string Weather, [pro
     private bool Dusk => EorzeaMinute >= 960 && EorzeaMinute < 1200;
     private bool Rain => Weather is "rain" or "showers";
     private long MoonPhase => EorzeaDay % 8;
-    internal (bool Day, bool Dusk, bool Rain, string? Theme, long MoonPhase) ReadinessKey =>
-        (Day, Dusk, Rain, TerritoryTheme, MoonPhase);
+    internal (bool Day, bool Dusk, bool Rain, string? Theme, long MoonPhase, uint TerritoryId) ReadinessKey =>
+        (Day, Dusk, Rain, TerritoryTheme, MoonPhase, TerritoryId);
 
-    public Contracts.EvolutionConditionsRequest ToRequest() => new(EorzeaMinute, Weather, TerritoryTheme, EorzeaDay);
+    public Contracts.EvolutionConditionsRequest ToRequest(bool includeTerritory = false) =>
+        new(EorzeaMinute, Weather, TerritoryTheme, EorzeaDay, includeTerritory && TerritoryId != 0 ? TerritoryId : null);
     public static unsafe (EvolutionEnvironment? Environment, string Label) Read(string? territoryTheme = null)
     {
         if (!Plugin.ClientState.IsLoggedIn) return (null, "Log into FFXIV to read evolution conditions.");
@@ -56,6 +58,7 @@ public sealed record EvolutionEnvironment(int EorzeaMinute, string Weather, [pro
             {
                 "theme" => check.Values.Contains(TerritoryTheme!),
                 "moon" => check.Values.Contains(MoonPhase.ToString()),
+                "territory" => TerritoryId != 0 && check.Values.Contains(TerritoryId.ToString(CultureInfo.InvariantCulture)),
                 _ => false
             };
             if (check.Negate ? matches : !matches) return false;

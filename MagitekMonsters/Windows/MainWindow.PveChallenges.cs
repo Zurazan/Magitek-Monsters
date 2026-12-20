@@ -92,7 +92,7 @@ public sealed partial class MainWindow
         ImGui.TextWrapped(opponent.TacticalHint);
         ImGui.TextColored(CompanionMuted, $"Lv. {opponent.RecommendedLevel} / Difficulty {opponent.Difficulty}/5 / IVs {opponent.DefaultIvs}/31");
         var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
-        ImGui.TextColored(ExpBarBlue, $"¥ {opponent.RewardCurrency:N0} / {opponent.RewardExperience * multiplier:N0} party EXP{(multiplier > 1 ? " (x2)" : "")}");
+        ImGui.TextColored(ExpBarBlue, $"¥ {opponent.RewardCurrency:N0} / Up to {opponent.RewardExperience * multiplier:N0} EXP{(multiplier > 1 ? " (×2)" : "")}");
         DrawPveTypedTeam("ChallengeOpponentTeam", opponent.TeamSpecies, opponent.Ace);
         ImGui.Separator();
         var cleared = GetLeagueClears().Contains(opponent.Id);

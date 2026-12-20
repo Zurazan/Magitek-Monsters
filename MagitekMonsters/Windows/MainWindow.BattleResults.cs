@@ -156,7 +156,7 @@ public sealed partial class MainWindow
         ImGui.TableNextColumn(); DrawMetricCard("ResultMoney", currency < 0 ? "Defeat fee" : "Prize money", $"{(currency > 0 ? "+" : currency < 0 ? "−" : "")}¥ {Math.Abs(currency):N0}", currency < 0 ? PokemonRed : CompanionAccent);
         ImGui.TableNextColumn();
         if (current.FrontierId is not null) DrawMetricCard("ResultBP", "BP earned", $"+{bp:N0} BP", PokemonYellow);
-        else DrawMetricCard("ResultEXP", "Party EXP", $"+{experience:N0}", ExpBarBlue);
+        else DrawMetricCard("ResultEXP", "EXP earned", $"Up to +{experience:N0}", ExpBarBlue);
         ImGui.TableNextColumn();
         if (result?.CollectionPoints > 0) DrawMetricCard("ResultMilestone", "CP earned", $"+{result.CollectionPoints:N0} CP", PokemonYellow);
         else if (result?.Badges.Count > 0) DrawMetricCard("ResultMilestone", "Badges", result.Badges.Count.ToString(), PokemonYellow);
@@ -341,7 +341,7 @@ public sealed partial class MainWindow
         {
             var restriction = TrainerRematchRestriction(current);
             ImGui.BeginDisabled(restriction is not null);
-            if (DrawAccentButton("Rematch", new Vector2(Math.Min(width, 110 * scale), 31 * scale), PokemonGreen))
+            if (DrawAccentButton("Rematch", new Vector2(Math.Min(width, 110 * scale), 31 * scale), PokemonBlue))
                 Run(() => RematchTrainer(current, rematch), $"Challenging {rematch.Name} again...");
             ImGui.EndDisabled();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -349,7 +349,7 @@ public sealed partial class MainWindow
             if (partyActionsInline) ImGui.SameLine();
         }
         ImGui.BeginDisabled(resultTrainerBattle != current.Id || CollectionLocked || trainer?.Party.Any(NeedsRest) != true);
-        if (DrawAccentButton("Heal party", new Vector2(Math.Min(width, 100 * scale), 31 * scale), CenterAccent)) Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
+        if (DrawAccentButton("Heal party", new Vector2(Math.Min(width, 100 * scale), 31 * scale), PokemonGreen)) Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Pokémon Center: free healing, revival and PP recovery outside battles, capture opportunities, runs and matchmaking.");
         DrawClippedText(current.FrontierId is not null ? "Frontier health is separate from your party." : current.LeagueId is not null && LeagueBusy ? "League HP, PP and status carry over." : "Heal here or visit the Pokémon Center in Party. Healing is free.", ImGui.GetContentRegionAvail().X, CompanionMuted);

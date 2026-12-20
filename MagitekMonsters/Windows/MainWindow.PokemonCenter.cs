@@ -63,7 +63,7 @@ public sealed partial class MainWindow
             : min + new Vector2(padding + iconWidth, padding + contentHeight + 6 * scale);
         ImGui.SetCursorScreenPos(button);
         ImGui.BeginDisabled(restriction.Length > 0 || CollectionLocked || count == 0 || needsCare == 0 && unknown == 0);
-        if (DrawAccentButton(buttonLabel, new Vector2(Math.Max(1, Math.Min(buttonWidth, width - (button.X - min.X) - padding)), buttonHeight), CenterAccent))
+        if (DrawAccentButton(buttonLabel, new Vector2(Math.Max(1, Math.Min(buttonWidth, width - (button.X - min.X) - padding)), buttonHeight), PokemonGreen))
             Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(restriction.Length > 0 ? restriction

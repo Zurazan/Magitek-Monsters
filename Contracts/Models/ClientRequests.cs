@@ -114,7 +114,8 @@ public sealed record ResolveMoveRequest(
 public sealed record EvolutionTravelRequest(string RequestId, IReadOnlyList<string> PokemonIds, double Distance) : IClientRequest;
 public sealed record EvolutionConditionsRequest(int EorzeaMinute, string Weather,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerritoryTheme = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EorzeaDay = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EorzeaDay = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? TerritoryId = null);
 public sealed record EvolveRequest(string PokemonId, string TargetSpecies, EvolutionConditionsRequest? Environment = null) : IClientRequest;
 public sealed record HeldItemRequest(string PokemonId, string? ItemId) : IClientRequest;
 public sealed record FormChangeRequest(string PokemonId, string TargetSpecies, EvolutionConditionsRequest? Environment = null,

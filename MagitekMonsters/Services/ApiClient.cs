@@ -353,8 +353,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<EvolutionTravelResult> RecordEvolutionTravel(string requestId, string[] pokemonIds, double distance, CancellationToken cancellationToken = default) =>
         Send<EvolutionTravelResult>(HttpMethod.Post, "/api/pokemon/travel", new EvolutionTravelRequest(requestId, pokemonIds, distance), true, cancellationToken);
 
-    public Task<TrainerSnapshotDto> EvolvePokemon(string pokemonId, string targetSpecies, EvolutionEnvironment? environment, CancellationToken cancellationToken = default) =>
-        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/pokemon/evolve", new EvolveRequest(pokemonId, targetSpecies, environment?.ToRequest()), true, cancellationToken);
+    public Task<TrainerSnapshotDto> EvolvePokemon(string pokemonId, string targetSpecies, EvolutionEnvironment? environment, CancellationToken cancellationToken = default, bool includeTerritory = false) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/pokemon/evolve", new EvolveRequest(pokemonId, targetSpecies, environment?.ToRequest(includeTerritory)), true, cancellationToken);
 
     public Task<TrainerSnapshotDto> SetHeldItem(string pokemonId, string? itemId, CancellationToken cancellationToken = default) =>
         Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/pokemon/held-item", new HeldItemRequest(pokemonId, itemId), true, cancellationToken);

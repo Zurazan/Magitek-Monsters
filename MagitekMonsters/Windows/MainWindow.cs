@@ -1138,7 +1138,9 @@ public sealed partial class MainWindow : Window, IDisposable
     private async Task EvolvePokemon(string pokemonId, string targetSpecies)
     {
         (evolutionEnvironment, evolutionEnvironmentLabel) = EvolutionEnvironment.Read(CurrentEvolutionTheme);
-        var next = await InSession(plugin.Api.EvolvePokemon(pokemonId, targetSpecies, evolutionEnvironment));
+        var includeTerritory = trainer?.EvolutionOptions.Any(option => option.PokemonId == pokemonId && option.TargetSpecies == targetSpecies
+            && option.EnvironmentChecks.Any(check => check.Kind == "territory")) == true;
+        var next = await InSession(plugin.Api.EvolvePokemon(pokemonId, targetSpecies, evolutionEnvironment, includeTerritory: includeTerritory));
         trainer = next;
         var evolved = trainer.Party.Concat(trainer.Storage).FirstOrDefault(entry => entry.Id == pokemonId);
         SetStatus(evolved is null ? $"Evolution into {targetSpecies} complete!" : $"Congratulations! Your Pokémon evolved into {evolved.Species}!");

@@ -321,7 +321,7 @@ public sealed partial class MainWindow
         ImGui.BeginDisabled(count == 0);
         if (DrawAccentButton("Team analysis", Vector2.Zero, CompanionAccent)) OpenTeamAnalysis();
         ImGui.EndDisabled();
-        if (InventoryCount("expshare") > 0) ImGui.TextDisabled("EXP Share: double party EXP");
+        if (InventoryCount("expshare") > 0) ImGui.TextDisabled("EXP Share: double battle EXP");
     }
 
     private void DrawPartyFooter(PokemonDto? selected)
