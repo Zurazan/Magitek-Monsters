@@ -40,7 +40,7 @@ public sealed partial class MainWindow
         {
             var opponent = opponents?.Find(o => o.Id == id);
             var community = opponent?.RegionId == "community";
-            var theme = community ? opponent!.Arena : GymTheme(id, opponent);
+            var theme = string.IsNullOrEmpty(opponent?.Arena) ? GymTheme(id, opponent) : opponent.Arena;
             var fallback = current.LeagueId is null && !community ? "Sunset" : "Stadium";
             backdrop = theme is null ? new($"{BattleArt}{fallback}{variant}.png") : HabitatScene("", theme, variant, community ? opponent!.ArenaNight : IsNight());
             if (opponents is not { Count: > 0 } && theme is null) return backdrop;

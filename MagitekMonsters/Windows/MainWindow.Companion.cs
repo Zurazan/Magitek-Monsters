@@ -99,4 +99,41 @@ public sealed partial class MainWindow
         }
         EndConfirmationModal();
     }
+
+    private bool DrawCompanionCard(string label, string detail, string? species, bool selected, float width,
+        bool shiny = false, bool interactive = true, string? itemId = null)
+    {
+        var scale = CompanionScale;
+        var gap = 6 * scale;
+        var actualWidth = width < 0 ? ImGui.GetContentRegionAvail().X : width;
+        var sprite = species is null && itemId is null ? 0 : 32 * scale;
+        var textWidth = MathF.Max(1, actualWidth - gap * 2 - (sprite == 0 ? 0 : sprite + gap));
+        var height = MathF.Max(44 * scale, gap * 2 + ImGui.GetTextLineHeightWithSpacing() +
+            (detail.Length == 0 ? 0 : ImGui.CalcTextSize(detail, false, textWidth).Y));
+        ImGui.PushStyleColor(ImGuiCol.Button, selected ? CompanionAccent with { W = .20f } : CompanionSurface);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, selected ? CompanionAccent with { W = .27f } : CompanionAccent with { W = .11f });
+        ImGui.PushID(label);
+        var clicked = interactive && ImGui.Button("##RogueCard", new Vector2(actualWidth, height));
+        ImGui.PopID();
+        if (!interactive) ImGui.Dummy(new(actualWidth, height));
+        ImGui.PopStyleColor(2);
+        var origin = ImGui.GetItemRectMin();
+        var end = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        if (!interactive) draw.AddRectFilled(origin, end, ImGui.GetColorU32(CompanionSurface), 4 * scale);
+        draw.AddRect(origin, end, ImGui.GetColorU32(CompanionAccent with { W = selected ? .75f : .22f }), 4 * scale);
+        if (sprite > 0)
+        {
+            var art = origin + new Vector2(gap, (height - sprite) / 2);
+            if (itemId is not null) DrawItemImageAt(itemId, art, new(sprite));
+            else if (species is not null) DrawPokemonIconAt(species, shiny, art, new(sprite));
+        }
+        var text = origin + new Vector2(gap + (sprite == 0 ? 0 : sprite + gap), gap);
+        LobbyLabel(text, textWidth, label, selected ? CompanionAccent : Vector4.One);
+        if (detail.Length > 0)
+            draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), text + new Vector2(0, ImGui.GetTextLineHeightWithSpacing()),
+                ImGui.GetColorU32(CompanionMuted), detail, textWidth);
+        if (ImGui.IsItemHovered() && ImGui.CalcTextSize(label).X > textWidth) ImGui.SetTooltip(label);
+        return clicked;
+    }
 }

@@ -91,7 +91,7 @@ public sealed partial class MainWindow
             var member = run.Party[index];
             ImGui.PushID(member.Pokemon.Id);
             var name = string.IsNullOrWhiteSpace(member.Pokemon.Nickname) ? member.Pokemon.DisplaySpecies : member.Pokemon.Nickname;
-            if (DrawRogueCard(name, $"Lv. {member.Pokemon.Level} · {member.Vitals.Hp}/{member.Vitals.MaxHp} HP",
+            if (DrawCompanionCard(name, $"Lv. {member.Pokemon.Level} · {member.Vitals.Hp}/{member.Vitals.MaxHp} HP",
                 member.Pokemon.Appearance, false, -1, member.Pokemon.Shiny))
             {
                 rogueMemberId = member.Pokemon.Id;
@@ -135,7 +135,7 @@ public sealed partial class MainWindow
             {
                 ImGui.TableNextColumn();
                 ImGui.PushID(path.Tile.Id);
-                if (DrawRogueCard(path.Tile.Name, path.Tile.Detail, path.Tile.Species, path.Tile.Id == selected.Tile.Id, -1))
+                if (DrawCompanionCard(path.Tile.Name, path.Tile.Detail, path.Tile.Species, path.Tile.Id == selected.Tile.Id, -1))
                     rogueRouteId = path.Tile.Id;
                 ImGui.PopID();
             }
@@ -163,13 +163,18 @@ public sealed partial class MainWindow
             ImGui.TextWrapped(tile.Detail);
         }
         if (run.Pending is { } pending)
-            DrawRogueCard(pending.Pokemon.DisplaySpecies, $"Lv. {pending.Pokemon.Level} · Choose who to keep",
+            DrawCompanionCard(pending.Pokemon.DisplaySpecies, $"Lv. {pending.Pokemon.Level} · Choose who to keep",
                 pending.Pokemon.Appearance, false, -1, pending.Pokemon.Shiny, interactive: false);
+        var lead = run.Party.FirstOrDefault();
+        if ((run.Phase == "lesson-recovery" || run.Phase == "tile" && run.Tile?.Kind == "camp") && lead?.Vitals.Hp == 0)
+            ImGui.TextWrapped("Your lead has fainted. Use a Revive from the Bag or make a conscious Pokémon your lead.");
         foreach (var choice in run.Choices)
         {
+            if ((choice is { Action: "recover", Value: "lead" } || choice.Action == "camp-wager") &&
+                (lead is null || lead.Vitals.Hp <= 0 || lead.Vitals.Hp >= lead.Vitals.MaxHp)) continue;
             var card = RogueChoicePresentation(choice);
             ImGui.PushID(choice.Action + "/" + choice.Value);
-            var clicked = DrawRogueCard(card.Label, card.Detail, null, false, -1, itemId: card.ItemId);
+            var clicked = DrawCompanionCard(card.Label, card.Detail, null, false, -1, itemId: card.ItemId);
             ImGui.PopID();
             if (!clicked) continue;
             if (choice.Action == "lesson" && run.Party[0].Pokemon.Moves.Count == 4)
@@ -185,6 +190,8 @@ public sealed partial class MainWindow
 
     private (string Label, string Detail, string? ItemId) RogueChoicePresentation(RogueChoiceDto choice)
     {
+        if (choice is { Action: "recover", Value: "lead", Label: "Rest lead" })
+            return ("Heal lead", "Restore up to 50% of the lead's maximum HP. Fainted Pokémon need a Revive.", null);
         var itemId = (choice.Action, choice.Value) switch
         {
             ("reward" or "buy" or "supply-swap" or "reward-swap" or "merchant-swap" or "supplies", { Length: > 0 } id) => id,
@@ -250,7 +257,7 @@ public sealed partial class MainWindow
         {
             if (run.Boss is { } boss)
             {
-                DrawRogueCard(boss.Name, boss.Detail, boss.Species, false, -1, interactive: false);
+                DrawCompanionCard(boss.Name, boss.Detail, boss.Species, false, -1, interactive: false);
                 if (boss.Species is not null) ImGui.TextWrapped("Ace · " + boss.Species);
             }
             DrawConfirmationActions(null, CompanionAccent, cancelLabel: "Close");

@@ -17,12 +17,14 @@ public sealed partial class MainWindow
     private Dictionary<string, int>? rogueBagSource;
     private List<ShopItemDto>? rogueBagCatalog;
     private string? rogueMemberId, roguePartyItem;
+    private string? rogueBagTargetId, rogueChoosingHeldItemFor, rogueHeldItemId;
     private int rogueBagPocket, rogueBagPage;
     private string rogueBagSearch = "";
 
     private void ResetRoguePartyMenu()
     {
         rogueMemberId = roguePartyItem = null;
+        rogueBagTargetId = rogueChoosingHeldItemFor = rogueHeldItemId = null;
         rogueBagPocket = rogueBagPage = 0;
         rogueBagSearch = "";
         rogueBagSource = null;
@@ -55,7 +57,11 @@ public sealed partial class MainWindow
         }
         ImGui.EndChild();
 
-        DrawConfirmationActions(null, CompanionAccent, cancelLabel: "Close", onCancel: () => rogueLessonMember = "");
+        DrawConfirmationActions(null, CompanionAccent, cancelLabel: "Close", onCancel: () =>
+        {
+            rogueLessonMember = "";
+            rogueBagTargetId = rogueChoosingHeldItemFor = null;
+        });
         EndConfirmationModal();
     }
 
@@ -90,7 +96,10 @@ public sealed partial class MainWindow
             var notice = member?.BuildOptions.Exists(choice => choice.Action == "learn") == true ? "Move ready"
                 : member?.BuildOptions.Exists(choice => choice.Action == "evolve") == true ? "Evolution ready" : "";
             if (DrawPartySlotCard(pokemon, member?.Vitals, index, min, size, lead, pokemon is not null && pokemon.Id == rogueMemberId, notice))
+            {
                 rogueMemberId = pokemon!.Id;
+                rogueChoosingHeldItemFor = null;
+            }
         });
     }
 
@@ -98,6 +107,11 @@ public sealed partial class MainWindow
     {
         if (SelectedRogueMember(run) is not { } member) return;
         var pokemon = member.Pokemon;
+        if (rogueChoosingHeldItemFor == pokemon.Id)
+        {
+            DrawRogueHeldItemPicker(run, pokemon);
+            return;
+        }
         var scale = CompanionScale;
         DrawCompanionPanel("RoguePokemon", new Vector2(11, 8) * scale, () =>
         {
@@ -106,20 +120,25 @@ public sealed partial class MainWindow
             ImGui.BeginDisabled(member.Vitals.Hp <= 0 || run.Party[0] == member);
             if (DrawAccentButton("Make lead", new Vector2(-1, 32 * scale), CompanionAccent)) RunRogue("lead", target: pokemon.Id);
             ImGui.EndDisabled();
-            if (pokemon.HeldItem.Length > 0)
+            var holding = pokemon.HeldItem.Length > 0;
+            ImGui.TextWrapped(holding ? "Held item · " + pokemon.HeldItem : "No held item");
+            if (DrawAccentButton(holding ? "Change held item" : "Give held item", new Vector2(-1, 32 * scale), CompanionAccent))
             {
-                ImGui.TextWrapped("Held item · " + pokemon.HeldItem);
+                rogueChoosingHeldItemFor = pokemon.Id;
+                rogueHeldItemId = null;
+            }
+            if (holding)
+            {
                 if (DrawAccentButton("Remove held item", new Vector2(-1, 32 * scale), CompanionMuted))
                     RunRogue("equip", target: pokemon.Id);
             }
-            else ImGui.TextDisabled("No held item");
             ImGui.Separator();
             ImGui.TextColored(CompanionAccent, "Moves");
             foreach (var move in member.Vitals.Moves) ImGui.TextWrapped($"{move.Name} · PP {move.Pp}/{move.MaxPp}");
             foreach (var choice in member.BuildOptions)
             {
                 ImGui.PushID(choice.Value);
-                var clicked = DrawRogueCard(choice.Label, choice.Detail, null, false, -1);
+                var clicked = DrawCompanionCard(choice.Label, choice.Detail, null, false, -1);
                 ImGui.PopID();
                 if (!clicked) continue;
                 if (choice.Action == "learn" && pokemon.Moves.Count == 4)
@@ -138,6 +157,45 @@ public sealed partial class MainWindow
                 rogueLessonMember = "";
             }
             if (DrawAccentButton("Cancel replacement", Vector2.Zero, CompanionMuted)) rogueLessonMember = "";
+        });
+    }
+
+    private void DrawRogueHeldItemPicker(RogueRunDto run, PokemonDto pokemon)
+    {
+        var scale = CompanionScale;
+        DrawCompanionPanel("RogueHeldItems", new Vector2(11, 8) * scale, () =>
+        {
+            if (DrawAccentButton("Back to Pokémon", new Vector2(-1, 30 * scale), CompanionMuted))
+                rogueChoosingHeldItemFor = null;
+            ImGui.TextWrapped($"Held item for {PartyPokemonName(pokemon)}");
+            if (pokemon.HeldItem.Length > 0) ImGui.TextWrapped($"Currently holding {pokemon.HeldItem}");
+            var entries = GetRogueBag(run).Where(entry => CanEquipBagItem(entry.Item)).ToList();
+            if (entries.Count == 0)
+            {
+                ImGui.TextWrapped("No held items in your Rogue Bag.");
+                return;
+            }
+            var selected = entries.Find(entry => entry.Item.Id == rogueHeldItemId);
+            if (selected is not null)
+            {
+                ImGui.TextWrapped(selected.Item.Name);
+                ImGui.TextWrapped(selected.Item.Description);
+                ImGui.BeginDisabled(busy);
+                if (DrawAccentButton("Equip " + selected.Item.Name, new Vector2(-1, 34 * scale), CompanionAccent))
+                {
+                    RunRogue("equip", selected.Item.Id, pokemon.Id);
+                    rogueChoosingHeldItemFor = null;
+                }
+                ImGui.EndDisabled();
+                ImGui.Separator();
+            }
+            foreach (var entry in entries)
+            {
+                ImGui.PushID(entry.Item.Id);
+                if (DrawCompanionCard(entry.Item.Name, $"x{entry.Quantity:N0}", null, entry.Item.Id == rogueHeldItemId, -1, itemId: entry.Item.Id))
+                    rogueHeldItemId = entry.Item.Id;
+                ImGui.PopID();
+            }
         });
     }
 
@@ -178,43 +236,55 @@ public sealed partial class MainWindow
 
     private void DrawRogueBagDetails(RogueRunDto run, BagEntry entry)
     {
-        DrawBagItemInfo(entry);
         var item = entry.Item;
+        DrawBagItemInfo(entry);
         if (item.Category == "ball")
         {
             ImGui.TextWrapped("Use from Catch in a wild battle.");
             return;
         }
-        var equip = item.CanBeHeld || item.Category == "held";
+        var equip = CanEquipBagItem(item);
         var use = item.Category == "healing" || item.Id is "lumberry" or "gimmighoulcoin"
             || item.Id.EndsWith("berry", StringComparison.Ordinal) && run.Perks.Contains("Herbalist/1");
         var evolve = item.Category == "evolution";
-        if ((!equip && !use && !evolve) || SelectedRogueMember(run) is not { } member) return;
+        if ((!equip && !use && !evolve) || run.Party.Count == 0) return;
 
         ImGui.Separator();
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##RogueBagTarget", RogueTargetLabel(member)))
+        var scale = CompanionScale;
+        rogueBagTargetId = DrawBagPartyTargets(run.Party.Count, index =>
         {
-            foreach (var option in run.Party)
-            {
-                ImGui.PushID(option.Pokemon.Id);
-                if (ImGui.Selectable(RogueTargetLabel(option), member == option))
-                {
-                    member = option;
-                    rogueMemberId = option.Pokemon.Id;
-                }
-                ImGui.PopID();
-            }
-            ImGui.EndCombo();
-        }
-        var size = new Vector2(-1, 34 * CompanionScale);
-        if (equip && DrawAccentButton("Equip to Pokémon", size, CompanionAccent))
+            var option = run.Party[index];
+            return (option.Pokemon, option.Vitals);
+        }, rogueBagTargetId, equip);
+        var member = run.Party.Find(option => option.Pokemon.Id == rogueBagTargetId);
+        var name = member is null ? "Pokémon" : PartyPokemonName(member.Pokemon);
+        var size = new Vector2(-1, 34 * scale);
+        var useHint = use && member is not null ? RogueBagUseHint(item.Id, member.Vitals) : null;
+        if (useHint is not null) ImGui.TextWrapped(useHint);
+        ImGui.BeginDisabled(member is null || busy);
+        if (equip && DrawAccentButton($"Equip on {name}", size, CompanionAccent) && member is not null)
             RunRogue("equip", item.Id, member.Pokemon.Id);
-        if (use && DrawAccentButton("Use on Pokémon", size, PokemonGreen))
+        ImGui.BeginDisabled(useHint is not null);
+        if (use && DrawAccentButton($"Use on {name}", size, PokemonGreen) && member is not null)
             RunRogue("item", item.Id, member.Pokemon.Id);
-        if (evolve && DrawAccentButton("Review evolution", size, CompanionAccent)) rogueBagOpen = false;
+        ImGui.EndDisabled();
+        if (evolve && DrawAccentButton("Review evolution", size, CompanionAccent) && member is not null)
+        {
+            rogueMemberId = member.Pokemon.Id;
+            rogueChoosingHeldItemFor = null;
+            rogueBagOpen = false;
+        }
+        ImGui.EndDisabled();
+        if (equip && member?.Pokemon.HeldItem is { Length: > 0 } previous)
+            ImGui.TextWrapped($"{previous} returns to the Bag when replaced.");
     }
 
-    private static string RogueTargetLabel(RogueMemberDto member) =>
-        $"{PartyPokemonName(member.Pokemon)} · {member.Vitals.Hp}/{member.Vitals.MaxHp} HP";
+    private static string? RogueBagUseHint(string itemId, LeagueVitalDto vitals) => itemId switch
+    {
+        "revive" when vitals.Hp > 0 => "Choose a fainted Pokémon to use Revive.",
+        _ when RogueItems.PotionRecovery(itemId) > 0 && vitals.Hp == 0 => "Use Revive to bring back a fainted Pokémon.",
+        _ when RogueItems.PotionRecovery(itemId) > 0 && vitals.Hp >= vitals.MaxHp => "This Pokémon is already at full HP.",
+        "ether" or "maxether" when vitals.Moves.All(move => move.Pp >= move.MaxPp) => "This Pokémon's moves are already at full PP.",
+        _ => null
+    };
 }

@@ -259,7 +259,7 @@ public sealed partial class MainWindow
                     if (!RogueUnlocked(state, bonus.Name)) continue;
                     ImGui.TableNextColumn();
                     ImGui.PushID(index);
-                    if (DrawRogueCard(bonus.Name, bonus.Detail, null, rogueBonus == index, -1)) rogueBonus = index;
+                    if (DrawCompanionCard(bonus.Name, bonus.Detail, null, rogueBonus == index, -1)) rogueBonus = index;
                     ImGui.PopID();
                 }
                 ImGui.EndTable();
@@ -278,7 +278,7 @@ public sealed partial class MainWindow
             {
                 ImGui.TableNextColumn();
                 ImGui.PushID(species);
-                if (DrawRogueCard(species, "Lv. 5", species, rogueStarter == species, -1, progress.Level == 10))
+                if (DrawCompanionCard(species, "Lv. 5", species, rogueStarter == species, -1, progress.Level == 10))
                     rogueStarter = species;
                 ImGui.PopID();
             }
@@ -307,7 +307,7 @@ public sealed partial class MainWindow
             if (!browse && !progress.Unlocked) continue;
             ImGui.TableNextColumn();
             ImGui.PushID(i);
-            if (DrawRogueCard(job.Name, progress.Unlocked ? $"Lv. {progress.Level}" : "Locked", job.Base[0], (browse ? rogueInspectClass : rogueClass) == i, -1))
+            if (DrawCompanionCard(job.Name, progress.Unlocked ? $"Lv. {progress.Level}" : "Locked", job.Base[0], (browse ? rogueInspectClass : rogueClass) == i, -1))
             {
                 if (browse) rogueInspectClass = i;
                 else
@@ -346,7 +346,7 @@ public sealed partial class MainWindow
                 ImGui.TableNextColumn();
                 ImGui.PushID(species);
                 var open = progress.Unlocked && (job.Base.Contains(species) || progress.Recruited.Contains(species));
-                DrawRogueCard(species, open ? "Available" : $"Recruit as {job.Name}", species, false, -1, interactive: false);
+                DrawCompanionCard(species, open ? "Available" : $"Recruit as {job.Name}", species, false, -1, interactive: false);
                 ImGui.PopID();
             }
             ImGui.EndTable();
@@ -355,7 +355,7 @@ public sealed partial class MainWindow
         var total = all.Sum(entry => entry.Recruits.Length);
         var found = all.Sum(entry => RogueProgress(state, entry.Name).Recruited.Length);
         ImGui.Spacing();
-        DrawRogueCard("Porygon · Shared starter", $"{found:N0} / {total:N0} class-specific recruits", "Porygon", false, -1, interactive: false);
+        DrawCompanionCard("Porygon · Shared starter", $"{found:N0} / {total:N0} class-specific recruits", "Porygon", false, -1, interactive: false);
     }
 
     private static void DrawRoguePerks(RogueClassDto job, int level, bool unlocked)
@@ -379,7 +379,7 @@ public sealed partial class MainWindow
             var text = source is null ? "Choose a perk" : source.PerkNames.GetValueOrDefault(rank, source.Name);
             var effect = source is null ? "" : $"{source.Name} · Lv. {rank}";
             ImGui.PushID(slot);
-            var clicked = DrawRogueCard(text, effect, source?.Base[0], false, -1);
+            var clicked = DrawCompanionCard(text, effect, source?.Base[0], false, -1);
             ImGui.PopID();
             if (clicked)
             {
@@ -408,7 +408,7 @@ public sealed partial class MainWindow
                     var progress = RogueProgress(state, job.Name);
                     ImGui.TableNextColumn();
                     ImGui.PushID(i);
-                    if (DrawRogueCard(job.Name, progress.Unlocked ? $"Lv. {progress.Level}" : "Locked", job.Base[0], rogueBorrowClass == i, -1))
+                    if (DrawCompanionCard(job.Name, progress.Unlocked ? $"Lv. {progress.Level}" : "Locked", job.Base[0], rogueBorrowClass == i, -1))
                         rogueBorrowClass = i;
                     ImGui.PopID();
                 }
@@ -427,7 +427,7 @@ public sealed partial class MainWindow
                 ImGui.BeginDisabled(other || !donorProgress.Unlocked || donorProgress.Level < level);
                 ImGui.PushID(level);
                 var label = donor.PerkNames.GetValueOrDefault(level, "Perk") + $" · Lv. {level}" + (other ? " · Equipped" : "");
-                if (DrawRogueCard(label, donor.Perks[level], null, equipped, -1))
+                if (DrawCompanionCard(label, donor.Perks[level], null, equipped, -1))
                 {
                     roguePerks[rogueBorrowSlot] = key;
                     ImGui.CloseCurrentPopup();
@@ -475,41 +475,4 @@ public sealed partial class MainWindow
         state.Progress.Find(entry => entry.Name == name) ?? new(name, 1, 0, 30, false, []);
     private static bool RogueUnlocked(RogueStateDto state, string name) =>
         state.Feats.Find(entry => entry.Name == name) is not { } feat || feat.Value >= feat.Target;
-
-    private bool DrawRogueCard(string label, string detail, string? species, bool selected, float width,
-        bool shiny = false, bool interactive = true, string? itemId = null)
-    {
-        var scale = CompanionScale;
-        var gap = 6 * scale;
-        var actualWidth = width < 0 ? ImGui.GetContentRegionAvail().X : width;
-        var sprite = species is null && itemId is null ? 0 : 32 * scale;
-        var textWidth = MathF.Max(1, actualWidth - gap * 2 - (sprite == 0 ? 0 : sprite + gap));
-        var height = MathF.Max(44 * scale, gap * 2 + ImGui.GetTextLineHeightWithSpacing() +
-            (detail.Length == 0 ? 0 : ImGui.CalcTextSize(detail, false, textWidth).Y));
-        ImGui.PushStyleColor(ImGuiCol.Button, selected ? CompanionAccent with { W = .20f } : CompanionSurface);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, selected ? CompanionAccent with { W = .27f } : CompanionAccent with { W = .11f });
-        ImGui.PushID(label);
-        var clicked = interactive && ImGui.Button("##RogueCard", new Vector2(actualWidth, height));
-        ImGui.PopID();
-        if (!interactive) ImGui.Dummy(new(actualWidth, height));
-        ImGui.PopStyleColor(2);
-        var origin = ImGui.GetItemRectMin();
-        var end = ImGui.GetItemRectMax();
-        var draw = ImGui.GetWindowDrawList();
-        if (!interactive) draw.AddRectFilled(origin, end, ImGui.GetColorU32(CompanionSurface), 4 * scale);
-        draw.AddRect(origin, end, ImGui.GetColorU32(CompanionAccent with { W = selected ? .75f : .22f }), 4 * scale);
-        if (sprite > 0)
-        {
-            var art = origin + new Vector2(gap, (height - sprite) / 2);
-            if (itemId is not null) DrawItemImageAt(itemId, art, new(sprite));
-            else if (species is not null) DrawPokemonIconAt(species, shiny, art, new(sprite));
-        }
-        var text = origin + new Vector2(gap + (sprite == 0 ? 0 : sprite + gap), gap);
-        LobbyLabel(text, textWidth, label, selected ? CompanionAccent : Vector4.One);
-        if (detail.Length > 0)
-            draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), text + new Vector2(0, ImGui.GetTextLineHeightWithSpacing()),
-                ImGui.GetColorU32(CompanionMuted), detail, textWidth);
-        if (ImGui.IsItemHovered() && ImGui.CalcTextSize(label).X > textWidth) ImGui.SetTooltip(label);
-        return clicked;
-    }
 }
