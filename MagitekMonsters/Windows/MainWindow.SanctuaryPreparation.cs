@@ -29,7 +29,7 @@ public sealed partial class MainWindow
             if (ImGui.BeginTable("SanctuaryParty", width >= 328 * scale ? 3 : 2, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
             {
                 var leads = entry.Doubles ? 2 : 1;
-                foreach (var pokemon in party.OrderBy(p => p.PartySlot))
+                foreach (var pokemon in GetOrderedParty())
                 {
                     ImGui.TableNextColumn();
                     var leading = leads > 0 && pokemon.Vitals?.Hp != 0;

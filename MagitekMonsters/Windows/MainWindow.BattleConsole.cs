@@ -71,6 +71,7 @@ public sealed partial class MainWindow
                 ImGui.SetCursorPosY(layout.HeaderHeight + layout.Gap);
                 DrawConsoleField(current, layout.FieldHeight);
             }
+            else if (IsRogueBattle(current)) DrawRogueBattleResult(current);
             else DrawBattleResults(current);
         }
         else if (preview) DrawOnlinePreview(current);
@@ -139,12 +140,16 @@ public sealed partial class MainWindow
         var toggleLog = current.Status == "active" && !teamPreview;
         const string logLabel = "Log";
         const string sheetLabel = "Team sheet";
+        const string perkLabel = "Class";
+        var rogueRun = toggleLog && IsRogueBattle(current) ? rogueState?.Run : null;
+        var perks = rogueRun?.Choices;
         var style = ImGui.GetStyle();
         var gap = style.ItemSpacing.X;
         var padding = style.FramePadding.X * 2 + gap;
         var toolsWidth = ImGui.CalcTextSize(fieldLabel).X + padding;
         if (showSheet) toolsWidth += ImGui.CalcTextSize(sheetLabel).X + padding;
         if (toggleLog) toolsWidth += ImGui.CalcTextSize(logLabel).X + padding;
+        if (perks is { Count: > 0 }) toolsWidth += ImGui.CalcTextSize(perkLabel).X + padding;
         var state = teamPreview ? "Team preview" : current.Turn == 0 && current.Status != "active" ? "Match ended" : $"Turn {current.Turn}";
         var urgent = false;
         if (pvp && current.Status == "active" && DateTimeOffset.TryParse(current.ChoiceDeadline, out var deadline))
@@ -153,7 +158,7 @@ public sealed partial class MainWindow
             urgent = seconds <= 20;
             state += $" / {seconds / 60}:{seconds % 60:00}";
         }
-        var label = current.Kind == "wild" ? "WILD ENCOUNTER" : pvp ? current.Friendly ? "FRIENDLY BATTLE" : "ONLINE BATTLE" : "TRAINER BATTLE";
+        var label = IsRogueBattle(current) ? "ROGUE" : current.Kind == "wild" ? "WILD ENCOUNTER" : pvp ? current.Friendly ? "FRIENDLY BATTLE" : "ONLINE BATTLE" : "TRAINER BATTLE";
         DrawClippedText($"{label} / {current.OpponentName}", Math.Max(1, width - toolsWidth), CompanionAccent);
         ImGui.SameLine();
         if (DrawAccentSmallButton(fieldLabel, fieldCount == 0 ? CompanionMuted : CommandGold)) ImGui.OpenPopup("Battle field");
@@ -165,6 +170,22 @@ public sealed partial class MainWindow
         {
             ImGui.SameLine();
             if (DrawAccentSmallButton(logLabel, battleLogOpen ? CompanionAccent : CompanionMuted)) battleLogOpen = !battleLogOpen;
+        }
+        if (perks is { Count: > 0 })
+        {
+            ImGui.SameLine();
+            if (DrawAccentSmallButton(perkLabel, rogueRun!.CombatPerk.Length > 0 ? CommandGold : CompanionAccent))
+                ImGui.OpenPopup("Rogue class action");
+            if (ImGui.BeginPopup("Rogue class action"))
+            {
+                foreach (var perk in perks)
+                {
+                    if (ImGui.Selectable(perk.Label, perk.Value == rogueRun.CombatPerk))
+                        RunRogue("combat-perk", perk.Value);
+                    if (perk.Detail.Length > 0 && ImGui.IsItemHovered()) ImGui.SetTooltip(perk.Detail);
+                }
+                ImGui.EndPopup();
+            }
         }
         var rules = pvp ? current.FormatName ?? (current.GameType == "doubles" ? "Doubles" : "Singles")
             : current.Rules is { } policy ? $"{policy.Label} / Bag {(policy.BagLimit is int limit ? $"{Math.Max(0, limit - current.BagActionsUsed)}/{limit}" : "unrestricted")}" : "PvE / Bag allowed";
@@ -307,14 +328,17 @@ public sealed partial class MainWindow
         }
         else
         {
-            DrawClippedText(battleMenu switch { BattleMenu.Switch => "Pokémon", BattleMenu.Catch => "Catch", _ => "Bag" },
-                ImGui.GetContentRegionAvail().X * .42f, Vector4.One);
             if (current.Kind == "wild" && battleMenu is BattleMenu.Catch or BattleMenu.Bag)
             {
+                var width = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2;
+                var size = new Vector2(Math.Max(1, width), ImGui.GetFrameHeight());
+                if (DrawAccentButton("Catch", size, battleMenu == BattleMenu.Catch ? CommandGold : CompanionMuted))
+                    battleMenu = BattleMenu.Catch;
                 ImGui.SameLine();
-                if (DrawAccentButton(battleMenu == BattleMenu.Catch ? "Medicine" : "Catch", Vector2.Zero, CommandGold))
-                    battleMenu = battleMenu == BattleMenu.Catch ? BattleMenu.Bag : BattleMenu.Catch;
+                if (DrawAccentButton("Medicine", size, battleMenu == BattleMenu.Bag ? CompanionAccent : CompanionMuted))
+                    battleMenu = BattleMenu.Bag;
             }
+            else DrawClippedText(battleMenu == BattleMenu.Switch ? "Pokémon" : "Bag", ImGui.GetContentRegionAvail().X, Vector4.One);
         }
         return false;
     }

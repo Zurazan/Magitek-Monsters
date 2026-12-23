@@ -181,8 +181,11 @@ public sealed partial class MainWindow
         if (requestStorageSearchEdit) { ImGui.OpenPopup("Save PC search"); requestStorageSearchEdit = false; }
         if (!ImGui.IsPopupOpen("Save PC search")) return;
         var open = true;
-        ImGui.SetNextWindowSize(new Vector2(Math.Min(480 * CompanionScale, ImGui.GetMainViewport().WorkSize.X * 0.92f), 0), ImGuiCond.Appearing);
-        if (!BeginCenteredModal("Save PC search", ref open, ImGuiWindowFlags.AlwaysAutoResize)) return;
+        var work = ImGui.GetWindowViewport().WorkSize;
+        var width = MathF.Floor(Math.Min(480 * CompanionScale, work.X * 0.92f));
+        ImGui.SetNextWindowSize(new Vector2(width, 0), ImGuiCond.Always);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(width, 0), new Vector2(width, work.Y * 0.9f));
+        if (!BeginCenteredModal("Save PC search", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings)) return;
         var edit = storageSearchEdit;
         if (edit is null || trainer?.User.Id != edit.Owner) { ImGui.CloseCurrentPopup(); ImGui.EndPopup(); return; }
         ImGui.TextUnformatted(edit.Id is null ? "Save current PC search" : "Edit saved PC search");

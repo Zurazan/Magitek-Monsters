@@ -53,6 +53,15 @@ public sealed partial class MainWindow
             }
             doublesRequestSource = request; doublesRequestBattle = current.Id; doublesRequestTurn = current.Turn;
         }
+        for (var slot = 0; slot < doublesChoices.Length; slot++)
+        {
+            var choice = doublesChoices[slot];
+            if (DoublesTargetAvailable(current, choice.Target)) continue;
+            var active = request.Active?.ElementAtOrDefault(slot);
+            choice.Target = active is { PassRequired: false }
+                ? BattleLayout.DefaultDoublesTarget(DoublesTargets(current, active, choice), active.CommandingTargets)
+                : 0;
+        }
     }
     private void DrawDoublesChoices(BattleSnapshotDto current, bool pvp)
     {
@@ -94,7 +103,7 @@ public sealed partial class MainWindow
             {
                 DrawDoublesMenu(current, active, roster, slot, pvp);
                 if (doublesMenu == BattleMenu.Switch) DrawDoublesBench(roster, slot, false, false);
-                else if (doublesMenu == BattleMenu.Fight) DrawDoublesMoves(active, choice);
+                else if (doublesMenu == BattleMenu.Fight) DrawDoublesMoves(current, active, choice);
             }
         }
         ConfirmDoublesChoices(current, pvp, 0, roster);
@@ -145,7 +154,7 @@ public sealed partial class MainWindow
         var name = BattleLayout.MoveLabel(DoublesPoweredMove(active, choice.Modifier, choice.Move)?.Move ?? move.Move).Name;
         if (choice.Modifier == "terastallize" && move.TypeHints?.Terastallize?.SpreadFoes == true) return $"{name} / All foes";
         if (choice.Target != 0) return $"{name} → {DoublesTargetName(current, choice.Target)}";
-        return DoublesTargets(active, choice).Count > 0 ? $"{name} / Choose target" : name;
+        return DoublesTargets(current, active, choice).Count > 0 ? $"{name} / Choose target" : name;
     }
 
     private static string DoublesTargetName(BattleSnapshotDto current, int location) =>
@@ -164,7 +173,7 @@ public sealed partial class MainWindow
         {
             var active = request.Active?.ElementAtOrDefault(doublesEditingSlot);
             var choice = doublesChoices[doublesEditingSlot];
-            var targeting = doublesMenu == BattleMenu.Fight && active is not null && choice.Target == 0 && DoublesTargets(active, choice).Count > 0;
+            var targeting = doublesMenu == BattleMenu.Fight && active is not null && choice.Target == 0 && DoublesTargets(current, active, choice).Count > 0;
             var message = targeting ? "Choose a highlighted target on the field." : $"{actions.Count(action => action is not null)}/2 slots ready";
             DrawClippedText(message, Math.Max(1, width - buttonWidth - ImGui.GetStyle().ItemSpacing.X), targeting ? PokemonOrange : CompanionMuted);
             ImGui.SameLine();
@@ -239,9 +248,14 @@ public sealed partial class MainWindow
         !pvp && active is { CanUseBag: true, PassRequired: false } && doublesChoices[1 - slot].Item is null
         && (current.Rules?.BagLimit is not int limit || current.BagActionsUsed < limit);
 
-    private bool CanSwitchDoubles(BattleActiveDto active, List<BattleSidePokemonDto> roster, int slot) =>
-        !active.Trapped && roster.Where((candidate, index) => doublesChoices[1 - slot].Switch != index + 1)
-            .Any(candidate => BattleLayout.CanSwitch(candidate, false, false, false));
+    private bool CanSwitchDoubles(BattleActiveDto active, List<BattleSidePokemonDto> roster, int slot)
+    {
+        if (active.Trapped) return false;
+        var partnerSwitch = doublesChoices[1 - slot].Switch;
+        for (var index = 0; index < roster.Count; index++)
+            if (partnerSwitch != index + 1 && BattleLayout.CanSwitch(roster[index], false, false, false)) return true;
+        return false;
+    }
 
     private void DrawDoublesMenu(BattleSnapshotDto current, BattleActiveDto active, List<BattleSidePokemonDto> roster, int slot, bool pvp)
     {
@@ -287,7 +301,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void DrawDoublesMoves(BattleActiveDto active, DoublesChoice choice)
+    private void DrawDoublesMoves(BattleSnapshotDto current, BattleActiveDto active, DoublesChoice choice)
     {
         var cardHeight = Math.Clamp((ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeight() - 10 * CompanionScale) / 2,
             ImGui.GetTextLineHeight() + 5 * CompanionScale, 47 * CompanionScale);
@@ -307,7 +321,7 @@ public sealed partial class MainWindow
                     choice.Move = index;
                     choice.Switch = 0;
                     choice.Item = choice.ItemLabel = null;
-                    var targets = DoublesTargets(active, choice);
+                    var targets = DoublesTargets(current, active, choice);
                     choice.Target = BattleLayout.DefaultDoublesTarget(targets, active.CommandingTargets);
                 }
                 ImGui.EndDisabled();
@@ -321,7 +335,7 @@ public sealed partial class MainWindow
         if (busy || current.EngineIncompatible || current.OpponentRetired || doublesMenu != BattleMenu.Fight || current.Status != "active"
             || current.Request is not { Wait: not true, TeamPreview: false, ForceSwitch: null } request) return [];
         var active = request.Active?.ElementAtOrDefault(doublesEditingSlot);
-        return active is { PassRequired: false } ? DoublesTargets(active, doublesChoices[doublesEditingSlot]) : [];
+        return active is { PassRequired: false } ? DoublesTargets(current, active, doublesChoices[doublesEditingSlot]) : [];
     }
 
     private void DrawDoublesTarget(BattleSnapshotDto current, int location, Vector2 min, Vector2 max)
@@ -378,9 +392,20 @@ public sealed partial class MainWindow
         _ => null
     };
 
-    private static IReadOnlyList<int> DoublesTargets(BattleActiveDto active, DoublesChoice choice) =>
-        choice.Modifier == "terastallize" && active.Moves.ElementAtOrDefault(choice.Move)?.TypeHints?.Terastallize?.SpreadFoes == true ? [] :
-        DoublesPoweredMove(active, choice.Modifier, choice.Move)?.LegalTargets ?? active.Moves.ElementAtOrDefault(choice.Move)?.LegalTargets ?? [];
+    private static bool DoublesTargetAvailable(BattleSnapshotDto current, int location) =>
+        location <= 0 || current.OpponentActives.Count == 0
+        || current.OpponentActives.ElementAtOrDefault(location - 1) is { Fainted: false };
+
+    private static IReadOnlyList<int> DoublesTargets(BattleSnapshotDto current, BattleActiveDto active, DoublesChoice choice)
+    {
+        var move = active.Moves.ElementAtOrDefault(choice.Move);
+        if (choice.Modifier == "terastallize" && move?.TypeHints?.Terastallize?.SpreadFoes == true) return [];
+        var legal = DoublesPoweredMove(active, choice.Modifier, choice.Move)?.LegalTargets ?? move?.LegalTargets ?? [];
+        foreach (var target in legal)
+            if (!DoublesTargetAvailable(current, target))
+                return legal.Where(location => DoublesTargetAvailable(current, location)).ToArray();
+        return legal;
+    }
 
     private static string? DoublesCommand(BattleActiveDto? active, DoublesChoice choice) =>
         choice.Item ?? BattleLayout.DoublesCommand(active, choice.Move, choice.Target, choice.Modifier, choice.Pass, choice.Switch);

@@ -103,12 +103,13 @@ public sealed partial class MainWindow
         if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{role}\n{name}\n{format} / Recommended Lv. {level}");
     }
 
-    private void DrawPveMatchup(OpponentDto opponent, string reward, bool doublesEnabled = true, bool compact = false)
+    private void DrawPveMatchup(OpponentDto opponent, string reward, bool doublesEnabled = true, bool compact = false, CircuitLineupDto? lineup = null)
     {
         var role = opponent.TrainerClass;
         if (opponent.Specialty.Length > 0) role = role.Length > 0 ? role + " · " + opponent.Specialty : opponent.Specialty;
         DrawPveOpponentHeader(role, opponent.Name, doublesEnabled && opponent.GameType == "doubles" ? "Double battle" : "Single battle", opponent.RecommendedLevel);
-        DrawPveTypedTeam("OpponentTeam", opponent.TeamSpecies, opponent.Ace, compact);
+        if (lineup is not null) ImGui.TextColored(CompanionAccent, "Rematch lineup");
+        DrawPveTypedTeam("OpponentTeam", lineup?.TeamSpecies ?? opponent.TeamSpecies, opponent.Ace, compact);
         DrawCompanionPanel("MatchupNotes", new Vector2(11, 8) * CompanionScale, () =>
         {
             var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
@@ -128,13 +129,14 @@ public sealed partial class MainWindow
             ImGui.PushStyleColor(ImGuiCol.Text, PokemonYellow);
             ImGui.TextWrapped(rewards);
             ImGui.PopStyleColor();
-            if (!compact) DrawPveTactics(opponent);
+            if (!compact) DrawPveTactics(opponent, lineup);
         });
     }
 
-    private static void DrawPveTactics(OpponentDto opponent)
+    private static void DrawPveTactics(OpponentDto opponent, CircuitLineupDto? lineup = null)
     {
-        if (opponent.TacticalHint.Length > 0) ImGui.TextWrapped(opponent.TacticalHint);
+        var hint = lineup?.TacticalHint ?? opponent.TacticalHint;
+        if (hint.Length > 0) ImGui.TextWrapped(hint);
     }
 
     private void DrawPveParty(bool compact = false)
@@ -151,7 +153,7 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(3, 2.5f) * scale);
         if (ImGui.BeginTable("PveParty", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
         {
-            foreach (var member in trainer!.Party.OrderBy(p => p.PartySlot))
+            foreach (var member in GetOrderedParty())
                 DrawPvePartyMember(member.Appearance, member.Shiny, member.Nickname, CompanionVital(member), member.Level, member.Gender, compact);
             ImGui.EndTable();
         }

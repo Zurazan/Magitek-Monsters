@@ -8,11 +8,11 @@ public sealed partial class MainWindow
 {
     private const int ConfirmationStyleCount = 7;
 
-    private static void PrepareConfirmationModal()
+    private static void PrepareConfirmationModal(float desiredWidth)
     {
         var scale = CompanionScale;
         var work = ImGui.GetWindowViewport().WorkSize;
-        var width = MathF.Floor(Math.Min(460 * scale, work.X * 0.9f));
+        var width = MathF.Floor(Math.Min(desiredWidth * scale, work.X * 0.9f));
         ImGui.SetNextWindowSize(new Vector2(width, 0), ImGuiCond.Always);
         ImGui.SetNextWindowSizeConstraints(new Vector2(width, 0), new Vector2(width, work.Y * 0.9f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 14) * scale);
@@ -24,9 +24,9 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowTitleAlign, new Vector2(0, 0.5f));
     }
 
-    internal static bool BeginConfirmationModal(string name)
+    internal static bool BeginConfirmationModal(string name, float desiredWidth = 460)
     {
-        PrepareConfirmationModal();
+        PrepareConfirmationModal(desiredWidth);
         if (BeginCenteredModal(name, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings))
         {
             ImGui.PushTextWrapPos(0);

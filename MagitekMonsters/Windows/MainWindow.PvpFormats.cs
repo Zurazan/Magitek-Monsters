@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private readonly List<int> previewOrder = [];
     private List<BattleSidePokemonDto> previewRoster = [];
     private int previewChosenCount;
-    private string modifierRequest = string.Empty;
+    private (string Id, int Turn, string? Active) modifierRequest;
     private string battleModifier = string.Empty;
     private string pvpTeamError = string.Empty;
 
@@ -257,7 +257,7 @@ public sealed partial class MainWindow
 
     private void DrawBattleModifier(BattleSnapshotDto current, BattleActiveDto? active, bool pvp)
     {
-        var stamp = $"{current.Id}:{current.Turn}:{current.PlayerActive?.Ident}";
+        var stamp = (current.Id, current.Turn, current.PlayerActive?.Ident);
         if (modifierRequest != stamp) { modifierRequest = stamp; battleModifier = string.Empty; }
         var width = ImGui.GetContentRegionAvail().X;
         if (!pvp && active is { MaxMoves: not null, CanDynamax: false })

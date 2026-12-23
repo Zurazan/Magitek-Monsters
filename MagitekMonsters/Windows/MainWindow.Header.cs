@@ -1,8 +1,9 @@
 using System;
-using System.Linq;
+using System.Globalization;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
+using MagitekMonsters.Models;
 using MagitekMonsters.Services;
 
 namespace MagitekMonsters.Windows;
@@ -10,7 +11,38 @@ namespace MagitekMonsters.Windows;
 public sealed partial class MainWindow
 {
     private readonly CompanionFeedback headerFeedback = new();
-    private sealed record HeaderCurrency(WalletCurrency Currency, string Label, string Value);
+    private readonly record struct HeaderCurrency(WalletCurrency Currency, string Label, string Value);
+    private readonly record struct HeaderGeometry(float Width, float Line, float Button, float Scale, float Uid, float Online, float Connection);
+    private (long Yen, int Cp, int Bp, long Rt, int Rp, CultureInfo Culture) headerBalances;
+    private HeaderCurrency[]? headerCurrencies;
+    private HeaderGeometry headerGeometry;
+    private readonly float[] headerCurrencyWidths = new float[5];
+    private CompanionHeaderPlan? headerPlan;
+
+    private HeaderCurrency[] GetHeaderCurrencies(TrainerSnapshotDto current)
+    {
+        var balances = (Yen: current.Currency, Cp: current.CollectionPoints.Balance, Bp: current.Frontier.Balance,
+            Rt: current.PvpProfile.RankTokens?.Balance ?? 0, Rp: current.RoguePoints, Culture: CultureInfo.CurrentCulture);
+        if (headerCurrencies is { } cached && balances == headerBalances) return cached;
+        headerBalances = balances;
+        return headerCurrencies =
+        [
+            new(WalletCurrency.Yen, "¥", balances.Yen.ToString("N0", balances.Culture)),
+            new(WalletCurrency.CollectionPoints, "CP", balances.Cp.ToString("N0", balances.Culture)),
+            new(WalletCurrency.BattlePoints, "BP", balances.Bp.ToString("N0", balances.Culture)),
+            new(WalletCurrency.RankTokens, "RT", balances.Rt.ToString("N0", balances.Culture)),
+            new(WalletCurrency.RoguePoints, "RP", balances.Rp.ToString("N0", balances.Culture))
+        ];
+    }
+
+    private CompanionHeaderPlan GetHeaderPlan(HeaderGeometry geometry, ReadOnlySpan<float> currencyWidths)
+    {
+        if (headerPlan is { } cached && headerGeometry == geometry && currencyWidths.SequenceEqual(headerCurrencyWidths)) return cached;
+        headerGeometry = geometry;
+        currencyWidths.CopyTo(headerCurrencyWidths);
+        return headerPlan = CompanionHeaderLayout.Plan(geometry.Width, geometry.Line, geometry.Button, geometry.Scale,
+            geometry.Uid, geometry.Online, geometry.Connection, headerCurrencyWidths);
+    }
 
     private bool DrawCompanionHeader()
     {
@@ -21,20 +53,16 @@ public sealed partial class MainWindow
         var buttonSize = Math.Max(ImGui.GetFrameHeight(), 26 * scale);
         var connection = HeaderConnectionText();
         var number = plugin.Connection.State == ServerConnectionState.Connected && onlineTrainers >= 0 ? onlineTrainers.ToString("N0") : "?";
-        var currencies = new[]
-        {
-            new HeaderCurrency(WalletCurrency.Yen, "¥", trainer.Currency.ToString("N0")),
-            new HeaderCurrency(WalletCurrency.CollectionPoints, "CP", trainer.CollectionPoints.Balance.ToString("N0")),
-            new HeaderCurrency(WalletCurrency.BattlePoints, "BP", trainer.Frontier.Balance.ToString("N0")),
-            new HeaderCurrency(WalletCurrency.RankTokens, "RT", (trainer.PvpProfile.RankTokens?.Balance ?? 0).ToString("N0"))
-        };
+        var currencies = GetHeaderCurrencies(trainer);
+        Span<float> widths = stackalloc float[currencies.Length];
+        for (var index = 0; index < currencies.Length; index++)
+            widths[index] = ImGui.CalcTextSize(currencies[index].Label).X + 6 * scale + ImGui.CalcTextSize(currencies[index].Value).X;
         var outerWidth = Math.Max(1, ImGui.GetContentRegionAvail().X);
         var identityCode = trainer.User.TrainerId;
-        var plan = CompanionHeaderLayout.Plan(Math.Max(1, outerWidth - padding.X * 2), lineHeight, buttonSize, scale,
+        var plan = GetHeaderPlan(new(Math.Max(1, outerWidth - padding.X * 2), lineHeight, buttonSize, scale,
             ImGui.CalcTextSize(string.IsNullOrWhiteSpace(identityCode) ? "TRAINER ID PENDING" : identityCode).X + 10 * scale,
             ImGui.CalcTextSize(number + " Users Online").X + 4 * scale,
-            ImGui.CalcTextSize(connection).X + buttonSize + 30 * scale,
-            currencies.Select(currency => ImGui.CalcTextSize(currency.Label).X + 6 * scale + ImGui.CalcTextSize(currency.Value).X).ToArray());
+            ImGui.CalcTextSize(connection).X + buttonSize + 30 * scale), widths);
         var height = plan.Height + padding.Y * 2;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, padding);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, CompanionSurface);
@@ -88,6 +116,7 @@ public sealed partial class MainWindow
     private string HeaderConnectionText() => plugin.Connection.State switch
     {
         ServerConnectionState.Connected when busy => "Working...",
+        ServerConnectionState.Connected => "Connected",
         ServerConnectionState.Connecting => "Connecting...",
         ServerConnectionState.Reconnecting => "Reconnecting...",
         ServerConnectionState.Syncing => "Syncing...",

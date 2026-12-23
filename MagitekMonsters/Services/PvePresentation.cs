@@ -27,10 +27,14 @@ public static class PvePresentation
 
     public static string? LockReason(OpponentDto opponent, ISet<string> defeated, IReadOnlyList<OpponentDto> opponents, bool individual = true)
     {
-        var missing = opponent.RequiredOpponentIds.Where(id => !defeated.Contains(id)
-            && !(id == "champion-eidolon" && MagitekMonsters.Contracts.RegionalLeagueProgress.HasChampion(defeated))).ToArray();
-        if (missing.Length > 0)
-            return "Defeat " + string.Join(", ", missing.Select(id => Find(opponents, id)?.Name ?? id)) + " first.";
+        List<string>? missing = null;
+        foreach (var id in opponent.RequiredOpponentIds)
+        {
+            if (defeated.Contains(id) || id == "champion-eidolon" && MagitekMonsters.Contracts.RegionalLeagueProgress.HasChampion(defeated))
+                continue;
+            (missing ??= []).Add(Find(opponents, id)?.Name ?? id);
+        }
+        if (missing is not null) return "Defeat " + string.Join(", ", missing) + " first.";
         return !individual || IndividualUnlocked(opponent, defeated) ? null : "Earn the first victory in a League run to unlock individual rematches.";
     }
 

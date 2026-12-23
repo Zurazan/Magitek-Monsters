@@ -100,9 +100,10 @@ public sealed partial class MainWindow
         }, () =>
         {
             var opponent = stages[selected];
-            DrawPveMatchup(opponent, title, compact: true);
+            var lineup = trainer?.PveProgress.CircuitLineups.GetValueOrDefault(opponent.Id);
+            DrawPveMatchup(opponent, title, compact: true, lineup: lineup);
             drawAction(selected);
-            DrawPveTactics(opponent);
+            DrawPveTactics(opponent, lineup);
         });
         return selected;
     }
@@ -207,7 +208,8 @@ public sealed partial class MainWindow
         if (!BeginCenteredModal(scoutPopup, ImGuiWindowFlags.None)) return;
         ImGui.BeginChild("LeagueOpponentDetails", new Vector2(0, -ImGui.GetFrameHeightWithSpacing()), false);
         if (checkpointLineup.ElementAtOrDefault(checkpointPreview) is { } preview)
-            DrawPveMatchup(preview, circuit, run.DoublesEnabled);
+            DrawPveMatchup(preview, circuit, run.DoublesEnabled, lineup: checkpointPreview >= run.Stage
+                ? trainer?.PveProgress.CircuitLineups.GetValueOrDefault(preview.Id) : null);
         else ImGui.TextWrapped("Opponent details are unavailable.");
         ImGui.EndChild();
         if (ImGui.Button("Close")) ImGui.CloseCurrentPopup();

@@ -31,6 +31,8 @@
     <EmbeddedResource Include="Data\move-effects.json" LogicalName="MagitekMonsters.MoveEffects.json" />
     <EmbeddedResource Include="Data\box-skins.json" LogicalName="MagitekMonsters.BoxSkins.json" />
     <EmbeddedResource Include="Data\box-skins.png" LogicalName="MagitekMonsters.BoxSkins.png" />
+    <EmbeddedResource Include="Data\rogue-field.png" LogicalName="MagitekMonsters.RogueField.png" />
+    <EmbeddedResource Include="Data\rogue-field.json" LogicalName="MagitekMonsters.RogueField.json" />
     <EmbeddedResource Include="Data\emerald-ui.png" LogicalName="MagitekMonsters.EmeraldUi.png" />
     <EmbeddedResource Include="Data\emerald-ui.json" LogicalName="MagitekMonsters.EmeraldUi.json" />
     <EmbeddedResource Include="Data\Battlefields\*.png" LogicalName="MagitekMonsters.Battlefields.%(Filename).png" />

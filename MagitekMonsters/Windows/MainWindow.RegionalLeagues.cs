@@ -236,11 +236,12 @@ public sealed partial class MainWindow
                 ImGui.TextWrapped("The trainer lineup is loading.");
                 return;
             }
-            DrawPveMatchup(leader, community ? leader.Description : slots[selected].Name, compact: true);
+            var lineup = trainer!.PveProgress.CircuitLineups.GetValueOrDefault(leader.Id);
+            DrawPveMatchup(leader, community ? leader.Description : slots[selected].Name, compact: true, lineup: lineup);
             if (trainer!.PveProgress.LegacyLeagueCredits.Contains(leaderId))
                 ImGui.TextWrapped("Progress carried over from your previous Gym or League victories.");
             DrawPvePrepare(leader, board.LeaderLocks[selected], circuit.Id);
-            DrawPveTactics(leader);
+            DrawPveTactics(leader, lineup);
         });
         DrawPveParty(compact: true);
         return leaderId;

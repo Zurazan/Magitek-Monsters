@@ -72,6 +72,7 @@ public sealed class Plugin : IDalamudPlugin
         Notifications = new DalamudNotifications(NotificationManager, MainWindow.OpenNotification, () => MainWindow.NotificationScope, MainWindow.NotificationAction);
         WindowSystem.AddWindow(ConfigWindow);
         WindowSystem.AddWindow(MainWindow);
+        WindowSystem.AddWindow(MainWindow.CompactAdventure);
 
         foreach (var command in Commands)
         {
@@ -105,9 +106,9 @@ public sealed class Plugin : IDalamudPlugin
             CommandManager.RemoveHandler(command);
     }
 
-    private void OnCommand(string command, string args) => MainWindow.Toggle();
+    private void OnCommand(string command, string args) => ToggleMainUi();
     private void DrawUi() { MainWindow.UpdateBackground(); WindowSystem.Draw(); }
 
     public void ToggleConfigUi() => ConfigWindow.Toggle();
-    public void ToggleMainUi() => MainWindow.Toggle();
+    public void ToggleMainUi() => MainWindow.ToggleCompanion();
 }

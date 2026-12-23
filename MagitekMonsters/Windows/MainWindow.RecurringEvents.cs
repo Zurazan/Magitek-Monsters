@@ -38,7 +38,20 @@ public sealed partial class MainWindow
     {
         if (!plugin.Api.Catalogs.TryApply([schedule], () =>
         {
-            recurringSchedule = schedule; eventLoadedAt = DateTimeOffset.UtcNow; nextEventRefresh = eventLoadedAt.AddMinutes(1);
+            recurringSchedule = schedule;
+            eventLoadedAt = DateTimeOffset.UtcNow;
+            var refreshIn = TimeSpan.FromMinutes(1);
+            if (schedule.Active is { } active)
+            {
+                var untilEnd = active.EndsAt - schedule.ServerTime;
+                if (untilEnd > TimeSpan.Zero && untilEnd < refreshIn) refreshIn = untilEnd;
+            }
+            foreach (var upcoming in schedule.Upcoming)
+            {
+                var untilStart = upcoming.StartsAt - schedule.ServerTime;
+                if (untilStart > TimeSpan.Zero && untilStart < refreshIn) refreshIn = untilStart;
+            }
+            nextEventRefresh = eventLoadedAt + refreshIn;
             eventRetryAfter = default;
         })) { RetryCatalogs(); nextEventRefresh = DateTimeOffset.UtcNow.AddSeconds(5); }
     }

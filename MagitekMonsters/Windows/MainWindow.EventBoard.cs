@@ -40,9 +40,9 @@ public sealed partial class MainWindow
     private void DrawRecurringEvents()
     {
         if (trainer is null) return;
-        if (battle is { Kind: "trainer", OpponentId: "legendary-zarude" })
+        if (battle is { Kind: "trainer" } current && IsEventBattle(current))
         {
-            DrawBattleConsole(battle);
+            DrawBattleConsole(current);
             return;
         }
 

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
+using MagitekMonsters.Services;
 
 namespace MagitekMonsters.Windows;
 
@@ -11,6 +12,22 @@ public sealed partial class MainWindow
     private static readonly Vector4 CenterAccent = new(0.90f, 0.48f, 0.56f, 1);
     private bool healingParty;
 
+    private string CenterButtonLabel() => healingParty ? "Healing..." : trainer?.CenterRest switch
+    {
+        { Emergency: true } => "Emergency care (free)",
+        { Cost: > 0 } offer => $"Heal party (¥ {offer.Cost:N0})",
+        null => "Heal party (free)",
+        _ => "Heal party"
+    };
+
+    private string CenterCareDescription() => trainer?.CenterRest switch
+    {
+        { Emergency: true } => "Free care for one Pokémon. Restores HP, clears status and gives each move at least 5 PP where possible.",
+        { Cost: > 0, Available: false } offer => $"You need ¥ {offer.Cost:N0} to heal your party.",
+        null => "Fully restores your party's HP and PP, clears status and revives fainted Pokémon for free.",
+        _ => "Restores HP, PP and status for the whole party. The fee is 1% of your Yen, with a ¥10 minimum and a level-based cap."
+    };
+
     private void DrawPokemonCenter()
     {
         if (trainer is null) return;
@@ -18,7 +35,7 @@ public sealed partial class MainWindow
         var width = Math.Max(1, ImGui.GetContentRegionAvail().X);
         var padding = 8 * scale;
         var iconWidth = width >= 315 * scale ? 36 * scale : 0;
-        var buttonLabel = healingParty ? "Healing..." : "Heal party (free)";
+        var buttonLabel = CenterButtonLabel();
         var buttonWidth = Math.Min(PartyButtonWidth(buttonLabel) + 8 * scale, Math.Max(1, width - 2 * padding));
         var wide = width >= iconWidth + buttonWidth + 168 * scale;
         var textWidth = Math.Max(1, width - 2 * padding - iconWidth - (wide ? buttonWidth + 10 * scale : 0));
@@ -31,7 +48,8 @@ public sealed partial class MainWindow
             : needsCare > 0 ? $"{needsCare} of {count} Pokémon need care{(fainted > 0 ? $" / {fainted} fainted" : "")}{(lowPp > 0 ? $" / {lowPp} low PP" : "")}."
             : unknown > 0 ? "Party condition unavailable." : "Your party is fully healed.";
         var restriction = CenterRestriction();
-        var statusText = restriction.Length > 0 ? restriction : condition;
+        var statusText = restriction.Length > 0 ? restriction
+            : trainer.CenterRest is { Cost: > 0, Available: false } ? CenterCareDescription() : condition;
         var statusColor = healingParty ? PokemonYellow : restriction.Length > 0 ? PokemonOrange
             : count > 0 && needsCare == 0 && unknown == 0 ? PokemonGreen : fainted > 0 ? CenterAccent : CompanionMuted;
         const string title = "Pokémon Center";
@@ -62,12 +80,13 @@ public sealed partial class MainWindow
         var button = wide ? min + new Vector2(width - padding - buttonWidth, (height - buttonHeight) / 2)
             : min + new Vector2(padding + iconWidth, padding + contentHeight + 6 * scale);
         ImGui.SetCursorScreenPos(button);
-        ImGui.BeginDisabled(restriction.Length > 0 || CollectionLocked || count == 0 || needsCare == 0 && unknown == 0);
+        var available = trainer.CenterRest?.Available ?? (needsCare > 0 || unknown > 0);
+        ImGui.BeginDisabled(restriction.Length > 0 || CollectionLocked || count == 0 || !available);
         if (DrawAccentButton(buttonLabel, new Vector2(Math.Max(1, Math.Min(buttonWidth, width - (button.X - min.X) - padding)), buttonHeight), PokemonGreen))
             Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(restriction.Length > 0 ? restriction
-            : count == 0 ? "Add a Pokémon from PC Storage first." : "Restores HP and PP, clears status, and revives fainted Pokémon for free.");
+            : count == 0 ? "Add a Pokémon from PC Storage first." : CenterCareDescription());
         ImGui.SetCursorScreenPos(after);
 
         void DrawCenterText(string text, Vector4 color, float measuredHeight)
@@ -95,15 +114,24 @@ public sealed partial class MainWindow
     {
         var owner = trainer?.User.Id;
         if (owner is null) return;
+        var offer = trainer?.CenterRest;
+        if (offer is { Available: false }) return;
+        var price = offer?.Emergency == true ? 0 : offer?.Cost;
         var coveredBattle = battle;
         healingParty = true;
         try
         {
-            var healed = await InSession(plugin.Api.RestParty(disposeCancellation.Token));
+            var healed = await InSession(plugin.Api.RestParty(price, disposeCancellation.Token));
             if (trainer?.User.Id != owner) return;
             trainer = healed;
             AcknowledgeBattleResultTrainer(coveredBattle);
-            SetStatus("Pokémon Center: your party is fully healed. HP, PP and status restored.");
+            SetStatus(offer?.Emergency == true ? "Emergency care restored one Pokémon."
+                : price is > 0 ? $"Your party is fully healed. Paid ¥ {price:N0}." : "Your party is fully healed.");
+        }
+        catch (ApiException error) when (error.Code is "center_quote_changed" or "insufficient_currency" or "party_healthy")
+        {
+            refreshState.Trainer();
+            throw;
         }
         finally { healingParty = false; }
     }

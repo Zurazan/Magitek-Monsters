@@ -72,18 +72,22 @@ public sealed partial class MainWindow
         var index = Array.FindIndex(visible, start, count, entry => entry.Id == selectedPveOpponent);
         var opponent = visible[index >= 0 ? index : start];
         selectedPveOpponent = opponent.Id;
+        string? selectedLock = null;
         DrawPveBoard(count, (i, height) =>
         {
             var entry = visible[start + i];
             var reason = PvePresentation.LockReason(entry, defeated, opponents);
+            if (selectedPveOpponent == entry.Id) selectedLock = reason;
             if (!DrawPveRow(entry, selectedPveOpponent == entry.Id, defeated.Contains(entry.Id), reason, height)) return;
             opponent = entry;
             selectedPveOpponent = entry.Id;
+            selectedLock = reason;
         }, () =>
         {
-            DrawPveMatchup(opponent, $"Difficulty {opponent.Difficulty}/5", compact: true);
-            DrawPvePrepare(opponent, PvePresentation.LockReason(opponent, defeated, opponents));
-            DrawPveTactics(opponent);
+            var lineup = trainer.PveProgress.CircuitLineups.GetValueOrDefault(opponent.Id);
+            DrawPveMatchup(opponent, $"Difficulty {opponent.Difficulty}/5", compact: true, lineup: lineup);
+            DrawPvePrepare(opponent, selectedLock);
+            DrawPveTactics(opponent, lineup);
         });
         DrawPveParty(compact: true);
     }
@@ -216,7 +220,7 @@ public sealed partial class MainWindow
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(4, 4) * scale);
         if (ImGui.BeginTable(id, columns, ImGuiTableFlags.SizingStretchSame))
         {
-            foreach (var pokemon in trainer.Party.OrderBy(entry => entry.PartySlot))
+            foreach (var pokemon in GetOrderedParty())
             {
                 ImGui.TableNextColumn();
                 var selected = pveTeamIds.Contains(pokemon.Id);

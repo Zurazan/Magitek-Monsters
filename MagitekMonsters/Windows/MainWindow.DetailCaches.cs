@@ -28,6 +28,16 @@ public sealed partial class MainWindow
     private List<CardPartnerChoice> allCardPartners = [];
     private string? cardPartnerSearch;
     private List<CardPartnerChoice>? cardPartners;
+    private List<PokemonDto>? orderedPartySource;
+    private PokemonDto[] orderedParty = [];
+
+    private PokemonDto[] GetOrderedParty()
+    {
+        var source = trainer!.Party;
+        if (ReferenceEquals(orderedPartySource, source)) return orderedParty;
+        orderedPartySource = source;
+        return orderedParty = source.OrderBy(member => member.PartySlot).ToArray();
+    }
 
     private HashSet<string> GetDiscoveredForms()
     {
@@ -124,6 +134,7 @@ public sealed partial class MainWindow
         circuitOpponentSource = null; circuitOpponents = null;
         teachingBuild = null; teachingTrainer = null;
         cardPartnerParty = cardPartnerStorage = null; allCardPartners = [];
+        orderedPartySource = null; orderedParty = [];
         teachingCatalog = teachingItems = null; cardPartners = null;
     }
 }

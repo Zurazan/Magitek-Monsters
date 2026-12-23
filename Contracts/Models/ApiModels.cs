@@ -22,6 +22,8 @@ public sealed class UserDto
 
 public sealed class TrainerSnapshotDto
 {
+    public int RoguePoints { get; set; }
+    public bool RogueRunActive { get; set; }
     public List<string> TitleIds { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public TrainerRosterCacheDto? RosterCache { get; set; }
@@ -37,6 +39,7 @@ public sealed class TrainerSnapshotDto
     public LeagueRunDto? LeagueRun { get; set; }
     public UserDto User { get; set; } = new();
     public long Currency { get; set; }
+    public PartyRestOfferDto? CenterRest { get; set; }
     public bool StarterChosen { get; set; }
     public List<PokemonDto> Party { get; set; } = [];
     public List<PokemonDto> Storage { get; set; } = [];
@@ -52,6 +55,8 @@ public sealed class TrainerSnapshotDto
     public CollectionSettingsDto Collection { get; set; } = new();
     public CollectionPointProgressDto CollectionPoints { get; set; } = new();
 }
+
+public sealed record PartyRestOfferDto(int Cost, bool Available, bool Emergency);
 
 public sealed class TrainerRosterCacheDto
 {
@@ -90,7 +95,14 @@ public sealed class PveProgressDto
     public int TotalLosses { get; set; }
     public List<PveMedalDto> Medals { get; set; } = [];
     public List<string> DefeatedOpponentIds { get; set; } = [];
+    public Dictionary<string, CircuitLineupDto> CircuitLineups { get; set; } = [];
     public int TotalWins { get; set; }
+}
+
+public sealed class CircuitLineupDto
+{
+    public string TacticalHint { get; set; } = string.Empty;
+    public List<string> TeamSpecies { get; set; } = [];
 }
 
 public sealed class PveMedalDto
@@ -590,6 +602,7 @@ public sealed class BattleSnapshotDto
     public int RewardBP { get; set; }
     public string? LeagueId { get; set; }
     public bool Friendly { get; set; }
+    public bool RecurringEvent { get; set; }
     public PveRulesDto? Rules { get; set; }
     public int BagActionsUsed { get; set; }
     public string Kind { get; set; } = string.Empty;

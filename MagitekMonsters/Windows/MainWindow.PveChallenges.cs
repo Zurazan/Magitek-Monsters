@@ -89,11 +89,9 @@ public sealed partial class MainWindow
         ImGui.BeginChild("ChallengePreparationBody", new Vector2(0, -58 * scale), false);
         ImGui.TextWrapped(opponent.Description);
         if (opponent.GameType == "doubles") ImGui.TextColored(CompanionAccent, "DOUBLE BATTLE / First two healthy Pokémon lead");
-        ImGui.TextWrapped(opponent.TacticalHint);
         ImGui.TextColored(CompanionMuted, $"Lv. {opponent.RecommendedLevel} / Difficulty {opponent.Difficulty}/5 / IVs {opponent.DefaultIvs}/31");
         var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
         ImGui.TextColored(ExpBarBlue, $"¥ {opponent.RewardCurrency:N0} / Up to {opponent.RewardExperience * multiplier:N0} EXP{(multiplier > 1 ? " (×2)" : "")}");
-        DrawPveTypedTeam("ChallengeOpponentTeam", opponent.TeamSpecies, opponent.Ace);
         ImGui.Separator();
         var cleared = GetLeagueClears().Contains(opponent.Id);
         if (!cleared) pveChallengeIndex = 0;
@@ -110,6 +108,12 @@ public sealed partial class MainWindow
         var challenge = PveChallenges[pveChallengeIndex];
         ImGui.TextWrapped(challenge.Description);
         if (!cleared) ImGui.TextColored(PokemonYellow, "Medal challenges unlock after your first normal victory.");
+        var upcoming = trainer.PveProgress.CircuitLineups.GetValueOrDefault(opponent.Id);
+        var lineup = challenge.Id == "standard" ? upcoming : null;
+        if (lineup is not null) ImGui.TextColored(CompanionAccent, "Rematch lineup");
+        else if (upcoming is not null) ImGui.TextColored(CompanionMuted, "Medal challenge · Original lineup");
+        DrawPveTypedTeam("ChallengeOpponentTeam", lineup?.TeamSpecies ?? opponent.TeamSpecies, opponent.Ace);
+        DrawPveTactics(opponent, lineup);
         if (challenge.Id == "monotype" && ImGui.BeginCombo("Shared type", ChallengeTypes[pveTypeIndex]))
         {
             for (var index = 0; index < ChallengeTypes.Length; index++)

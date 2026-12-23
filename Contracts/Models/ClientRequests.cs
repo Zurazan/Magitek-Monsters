@@ -23,6 +23,7 @@ public sealed record TrainerCardSaveRequest(TrainerCardPreferences Card, bool On
 public sealed record DiscordLinkRequest(string Action, string RequestId, string? DiscordId = null) : IClientRequest;
 public sealed record TrainerVanityRequest([property: JsonRequired] string? Code) : IClientRequest;
 public sealed record SpeciesRequest(string Species) : IClientRequest;
+public sealed record PartyRestRequest([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExpectedPrice) : IClientRequest;
 public sealed record PrizePurchaseRequest(string Species,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequestId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExpectedPrice = null,
@@ -34,7 +35,8 @@ public sealed record ShopPurchaseRequest(string ItemId, int Quantity,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedCurrency = null) : IClientRequest;
 public sealed record RewardPurchaseRequest(string RequestId, string RewardId, int Quantity) : IClientRequest;
 public sealed record CollectionRewardRequest(string RequestId, string RewardId, string Mode) : IClientRequest;
-public sealed record LegendaryPermitRequest(string RequestId, string BossId) : IClientRequest;
+public sealed record LegendaryPermitRequest(string RequestId, string BossId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Currency = null) : IClientRequest;
 public sealed record ParadoxEncounterRequest(string PermitId) : IClientRequest;
 public sealed record EventEncounterRequest(string OccurrenceId, string Species, string RequestId) : IClientRequest;
 public sealed record WildSearchRequest(uint TerritoryId, string TerritoryName, string EnglishName, string RegionName, string ZoneName,
@@ -93,6 +95,8 @@ public sealed record FrontierStartRequest(string Bracket, string TeamMode,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? PokemonIds = null) : IClientRequest;
 public sealed record FactoryDraftRequest(string Bracket) : IClientRequest;
 public sealed record FactoryPickRequest(string RunId, int Revision, IReadOnlyList<string> PokemonIds) : IClientRequest;
+public sealed record RogueCommandRequest(string Action, int Revision, string? Value = null, string? Target = null,
+    IReadOnlyList<string>? Perks = null) : IClientRequest;
 public sealed record RunRequest(string RunId, int Revision) : IClientRequest;
 public sealed record FrontierNextRequest(string RunId, int Revision,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SwapOutId = null,

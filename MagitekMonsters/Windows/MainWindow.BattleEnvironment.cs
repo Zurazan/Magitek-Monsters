@@ -19,6 +19,8 @@ public sealed partial class MainWindow
     {
         if (sceneBattle == current.Id && sceneResource.Resource is not null) return sceneResource;
         var variant = current.GameType == "doubles" ? "Doubles" : "";
+        if (IsRogueBattle(current) && rogueState?.Run?.Tile is { } rogueTile)
+            return HabitatScene("", rogueTile.Biome, variant, false);
         var wild = current.Kind == "wild";
         var encounter = wild ? trainer?.ActiveEncounter : null;
         if (wild && encounter?.Id != current.Id) return new($"{BattleArt}Meadow{variant}.png");

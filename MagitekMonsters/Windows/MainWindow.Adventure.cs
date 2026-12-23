@@ -79,6 +79,8 @@ public sealed partial class MainWindow
             if (DrawAccentButton(evolutionHabitatBusy ? "Surveying..." : "Survey current area", new Vector2(200, 34) * CompanionScale, CompanionAccent))
                 Run(() => LoadHabitat(territoryId, context), $"Surveying {context.LocalizedName}...");
             ImGui.EndDisabled();
+            ImGui.SameLine();
+            DrawCompactAdventureButton();
             DrawFieldReportCards(territoryId, allowJoin: false);
             return;
         }
@@ -95,6 +97,7 @@ public sealed partial class MainWindow
         DrawHabitatBanner(current, caught);
         DrawFieldReportCards(territoryId, allowJoin: true);
         DrawAdventureControls(territoryId, context, current.Species.Count - caught);
+        if (CompactAdventureOpen) return;
         var layout = DrawAdventureGrid(current, local, guide);
         DrawAdventureFooter(layout);
         DrawCollectionWishlist(current.Species);
@@ -120,7 +123,7 @@ public sealed partial class MainWindow
         var height = (ImGui.GetContentRegionAvail().Y >= 720 * scale ? 158 : 134) * scale;
         var size = new Vector2(width, height);
         var bottom = pos + size;
-        var offer = walkingOffer?.Pokemon;
+        var offer = adventureOffer?.Pokemon;
         var subject = offer?.Appearance ?? AdventureTarget;
         var limit = width * (subject is null ? .90f : .65f) - 16 * scale;
         var left = pos.X + 16 * scale;
@@ -163,9 +166,9 @@ public sealed partial class MainWindow
             if (clipped && ImGui.IsMouseHoveringRect(start, start + new Vector2(available, ImGui.GetTextLineHeight() * zoom)))
                 ImGui.SetTooltip(text);
         }
-        if (walkingOffer is { } encounter && offer is not null)
+        if (adventureOffer is { } encounter && offer is not null)
         {
-            Label($"WALKING ENCOUNTER / {current.Name}", 0, CompanionAccent);
+            Label($"{(ManualSearch ? "WILD ENCOUNTER" : "WALKING ENCOUNTER")} / {current.Name}", 0, CompanionAccent);
             Label($"A wild {SpeciesDisplayCatalog.Name(offer.DisplaySpecies)} appeared!", 23, Vector4.One, 1.28f);
             var level = $"Lv. {offer.Level}";
             Label(level, 53, Vector4.One);
@@ -230,7 +233,7 @@ public sealed partial class MainWindow
         {
             ImGui.TableNextColumn();
             ImGui.TextColored(CompanionMuted, "Encounter mode");
-            ImGui.BeginDisabled(busy || walkingOffer is not null);
+            ImGui.BeginDisabled(busy || adventureOffer is not null);
             var half = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2;
             if (DrawCompanionSegment("Exploration", !tracking, half))
             {
@@ -252,14 +255,16 @@ public sealed partial class MainWindow
             ImGui.EndDisabled();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ImGui.SetTooltip(locked ? "Catch every native Pokémon in this area to unlock Tracking." : "Choose a species to increase its encounter rate.");
+            ImGui.EndDisabled();
             ImGui.TableNextColumn();
-            ImGui.TextColored(CompanionMuted, inHousingInterior ? "Indoors / Manual only" : "Encounter method");
-            ImGui.BeginDisabled(inHousingInterior);
+            ImGui.TextColored(CompanionMuted, inHousingInterior ? "Manual only indoors" : "Encounter method");
+            ImGui.SameLine();
+            DrawCompactAdventureButton();
+            ImGui.BeginDisabled(busy || adventureOffer is not null || inHousingInterior);
             if (DrawCompanionSegment("Walking", !ManualSearch, half)) SetManual(false);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Find Pokémon on foot or while riding or flying your mount.");
             ImGui.SameLine();
             if (DrawCompanionSegment("Manual", ManualSearch, -1)) SetManual(true);
-            ImGui.EndDisabled();
             ImGui.EndDisabled();
             if (columns == 3)
             {
@@ -271,6 +276,14 @@ public sealed partial class MainWindow
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar();
         if (columns < 3) DrawEncounterAction(territory, context, missing);
+    }
+
+    private void DrawCompactAdventureButton()
+    {
+        ImGui.BeginDisabled(busy);
+        if (DrawAccentSmallButton("Compact##Adventure", CompanionAccent)) OpenCompactAdventure();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Open the Adventure mini window.");
     }
 
     private void SetManual(bool manual)
@@ -291,10 +304,13 @@ public sealed partial class MainWindow
             if (DrawAccentButton(empty ? "Open PC Storage" : "Pokémon Center", size, CenterAccent)) mainSection = empty ? 2 : 1;
             return;
         }
-        if (walkingOffer is not null)
+        if (adventureOffer is not null)
         {
-            ImGui.TextColored(CompanionAccent, "Keep moving to pass by.");
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip($"Move {AdventureWalk.WalkAwayDistance} yalms to leave this encounter. You can stop for as long as you like.");
+            if (!ManualSearch)
+            {
+                ImGui.TextColored(CompanionAccent, "Keep moving to pass by.");
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"Move {AdventureWalk.WalkAwayDistance} yalms to leave this encounter. You can stop for as long as you like.");
+            }
             ImGui.TextWrapped("Shiny status is revealed in battle.");
             return;
         }
@@ -303,15 +319,7 @@ public sealed partial class MainWindow
         var prompt = needsTarget ? "Choose a target below" : target is not null ? SpeciesDisplayCatalog.Name(target) :
             missing > 0 ? $"Catch {missing} more to unlock Tracking" : "Tracking unlocked";
         if (ManualSearch)
-        {
-            var label = target is null ? "Search for Pokémon" : $"Search for {SpeciesDisplayCatalog.Name(target)}";
-            if (ImGui.CalcTextSize(label).X + 16 * CompanionScale > ImGui.GetContentRegionAvail().X) label = "Search for target";
-            ImGui.BeginDisabled(CollectionLocked || needsTarget || habitat!.Species.Count == 0 || territory == 0);
-            if (DrawAccentButton(label + "###WildSearch", size, PokemonGreen))
-                Run(() => Search(territory, context, false), $"Searching {context.LocalizedName}...");
-            ImGui.EndDisabled();
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(AdventureSearchHint(target));
-        }
+            DrawManualAdventureSearch(territory, context, target, size);
         else
         {
             var paused = !CanWalk(territory);
@@ -320,6 +328,19 @@ public sealed partial class MainWindow
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(AdventureSearchHint(target));
         }
         DrawClippedText(prompt, ImGui.GetContentRegionAvail().X, CompanionMuted);
+    }
+
+    private void DrawManualAdventureSearch(uint territory, TerritoryContextInfo context, string? target, Vector2 size)
+    {
+        var label = target is null ? "Search for Pokémon" : $"Search for {SpeciesDisplayCatalog.Name(target)}";
+        if (ImGui.CalcTextSize(label).X + 16 * CompanionScale > ImGui.GetContentRegionAvail().X)
+            label = target is null ? "Search" : "Search for target";
+        ImGui.BeginDisabled(CollectionLocked || RogueRunActive || tracking && target is null || habitat!.Species.Count == 0 || territory == 0);
+        if (DrawAccentButton(label + "###WildSearch", size, PokemonGreen))
+            Run(() => Search(territory, context, false), $"Searching {context.LocalizedName}...");
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(tracking && target is null ? "Choose a target in Adventure first." : AdventureSearchHint(target));
     }
 
     private string AdventureSearchHint(string? target) =>
@@ -357,7 +378,7 @@ public sealed partial class MainWindow
         }
         var pool = guide.Visible;
         inspectedSpecies = pool.TargetIndex;
-        var selectionHeight = inspectedSpecies > 0 && walkingOffer is null ? ImGui.GetFrameHeightWithSpacing() : 0;
+        var selectionHeight = inspectedSpecies > 0 && adventureOffer is null ? ImGui.GetFrameHeightWithSpacing() : 0;
         var layout = AdventureLayout.FieldGuide(width - ImGui.GetStyle().ScrollbarSize, ImGui.GetContentRegionAvail().Y - selectionHeight,
             scale, ImGui.GetTextLineHeight(), pool.SpeciesIndices.Length);
         var total = guide.Weight;
@@ -386,7 +407,7 @@ public sealed partial class MainWindow
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();
-        if (inspectedSpecies <= 0 || walkingOffer is not null) return layout;
+        if (inspectedSpecies <= 0 || adventureOffer is not null) return layout;
         var appearance = current.Species[inspectedSpecies - 1];
         var display = SpeciesDisplayCatalog.Get(appearance);
         var kind = display is { Form.Length: > 0 } ? "form" : "species";
@@ -424,7 +445,7 @@ public sealed partial class MainWindow
         var guaranteed = report is { Rare: false } && report.Species == target;
         var chance = AdventureLayout.Probability(weight, total, target is not null, selected, guaranteed, report?.Rare == true);
         var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), height);
-        var clickable = revealed && walkingOffer is null && !busy;
+        var clickable = revealed && adventureOffer is null && !busy;
         var clicked = ImGui.InvisibleButton($"AdventureSpecies##{species}", size) && clickable;
         var hovered = ImGui.IsItemHovered();
         if (hovered && clickable) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);

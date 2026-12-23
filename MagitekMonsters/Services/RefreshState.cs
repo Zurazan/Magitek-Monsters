@@ -77,7 +77,7 @@ public sealed class RefreshState
             if (revision is null || !known.TryGetValue(id, out var seen) || revision > seen)
             {
                 if (battles.Count >= 64 && !battles.ContainsKey(id)) { battles.Clear(); resyncBattle = trainer = true; }
-                    battles[id] = Math.Max(battles.GetValueOrDefault(id), revision ?? 0);
+                battles[id] = Math.Max(battles.GetValueOrDefault(id), revision ?? 0);
             }
         }
     }

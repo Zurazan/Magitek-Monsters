@@ -110,16 +110,16 @@ public sealed partial class MainWindow
                 }
                 else if (ours) width = Math.Min(width, bottom.Y - origin.Y - foeStack - pad - 3 * scale);
                 else width = Math.Min(width, room - 3 * scale);
-                var art = new Vector2(width);
-                center = bottom - new Vector2(0, width * .5f);
-                var start = center - art / 2;
+                var art = new Vector2(width * BattleSpriteMotion.FieldScale(pokemon.Species));
+                center = bottom - new Vector2(0, art.Y * .5f);
+                var start = bottom - new Vector2(art.X / 2, art.Y);
                 if (!pokemon.Fainted && !foreground)
                 {
                     for (var line = -4; line <= 4; line++)
                     {
-                        var half = width * .38f * MathF.Sqrt(1 - line * line / 21f);
-                        var stripe = bottom + new Vector2(0, line * width / 100);
-                        draw.AddRectFilled(stripe - new Vector2(half, 0), stripe + new Vector2(half, MathF.Ceiling(width / 100)), 0x44160d12);
+                        var half = art.X * .38f * MathF.Sqrt(1 - line * line / 21f);
+                        var stripe = bottom + new Vector2(0, line * art.X / 100);
+                        draw.AddRectFilled(stripe - new Vector2(half, 0), stripe + new Vector2(half, MathF.Ceiling(art.X / 100)), 0x44160d12);
                     }
                 }
                 if (foreground && horizontal) draw.PushClipRect(origin, new Vector2(origin.X + size.X, bottom.Y), true);
@@ -127,7 +127,7 @@ public sealed partial class MainWindow
                 if (pokemon.Fainted && !HasFieldEffects) ImGui.Dummy(art);
                 else DrawBattleMoveSprite(actor, pokemon.Species, pokemon.Name, pokemon.Shiny, art, ours, stage: true, gender: pokemon.Gender);
                 if (foreground && horizontal) draw.PopClipRect();
-                if (target) DrawDoublesTarget(current, location, start, start + art);
+                if (target) DrawDoublesTarget(current, location, bottom - new Vector2(width / 2, width), bottom + new Vector2(width / 2, 0));
             }
 
             ImGui.SetCursorScreenPos(plate);

@@ -20,7 +20,8 @@ public sealed partial class MainWindow
         ("dens", "5-star Dens", "Clears", "Five-star Cooperative Den victories. Catching the boss is optional."),
         ("sanctuaries", "Sanctuaries", "Victories", "Sanctuary boss victories, including rematches. The capture battle is separate."),
         ("regional", "Regional League", "Clears", "Complete an Elite Four and Champion run in any region. Repeat clears and rematches count."),
-        ("community", "Community League", "Clears", "Complete an Elite Four and Champion run from the previous season's lineup. Repeat clears count.")
+        ("community", "Community League", "Clears", "Complete an Elite Four and Champion run from the previous season's lineup. Repeat clears count."),
+        ("rogue", "Rogue Endless", "Bosses", "Most bosses defeated in one Endless run. Equal scores share a place.")
     ];
 
     private LeaderboardDto? leaderboard;
@@ -156,7 +157,7 @@ public sealed partial class MainWindow
         {
             if (i % cols != 0) ImGui.SameLine();
             if (DrawCompanionSegment(Boards[i].Name, i == leaderboardIndex, width) && i != leaderboardIndex)
-                OpenLeaderboard(i, leaderboardSeason);
+                OpenLeaderboard(i, Boards[i].Key == "rogue" || category.Key == "rogue" ? null : leaderboardSeason);
         }
         ImGui.EndDisabled();
         OnlineText(category.Detail, CompanionMuted);
@@ -170,7 +171,8 @@ public sealed partial class MainWindow
             OnlineText(since >= end ? "Tracking was unavailable this season." : $"Tracking began {since.LocalDateTime:g}.", PokemonYellow);
         if (board.Entries.Count == 0)
         {
-            ImGui.TextDisabled("No qualifying results for this season.");
+            ImGui.TextDisabled(category.Key == "rogue" ? "No finished Endless runs yet." : "No qualifying results for this season.");
+            if (category.Key == "rogue") DrawRogueHistory(rogueState);
             return;
         }
         const int pageSize = StandingsPageSize;
@@ -216,6 +218,7 @@ public sealed partial class MainWindow
         }
         ImGui.PopStyleVar();
         OnlineText("Only trainers sharing their Trainer Card display a vanity code or UID.", CompanionMuted);
+        if (category.Key == "rogue") DrawRogueHistory(rogueState);
     }
 
     private void DrawStandingsBanner(LeaderboardDto? board, HallSeasonDto? season, string title, string unit)
@@ -236,7 +239,7 @@ public sealed partial class MainWindow
         var width = size.X - 28 * scale;
         var when = season?.Active == true && board?.EndsAt is { } end ? SeasonTimeLeft(end)
             : board?.RankedFinalized == false ? "Results pending" : "Archive";
-        var caption = season is null ? "LEADERBOARDS" : $"{LobbySeasonName(season.Name)}   /   {when}";
+        var caption = season is null ? "LEADERBOARDS" : board?.Category == "rogue" ? "ALL TIME" : $"{LobbySeasonName(season.Name)}   /   {when}";
         LobbyLabel(new(x, y), width, caption, CommandGold);
         y += line + 8 * scale;
         LobbyLabel(new(x, y), width, title + "   /   Top 100", Vector4.One, 1.4f);

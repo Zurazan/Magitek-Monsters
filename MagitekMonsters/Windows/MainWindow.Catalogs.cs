@@ -32,7 +32,7 @@ public sealed partial class MainWindow
 
     private void ObserveCatalogVersion()
     {
-        if (!IsOpen || catalogCheckBusy || DateTimeOffset.UtcNow < nextCatalogCheckAt) return;
+        if (!CompanionOpen || catalogCheckBusy || DateTimeOffset.UtcNow < nextCatalogCheckAt) return;
         catalogCheckBusy = true;
         nextCatalogCheckAt = DateTimeOffset.UtcNow.AddMinutes(1);
         _ = Check();

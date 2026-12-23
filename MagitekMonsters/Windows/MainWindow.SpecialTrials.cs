@@ -46,7 +46,7 @@ public sealed partial class MainWindow
             var missing = trial.RequiredForms.Where(name => !trainer.Pokedex.CaughtForms.Contains(name)).ToList();
             if (missing.Count > 0) PveWarning("Still needed: " + string.Join(", ", missing));
             else if (trial.RequiredForms.Count > 0) ImGui.TextWrapped("Bear family registered. Repeat hunts unlocked.");
-            var leadReady = trial.LeadSpecies.Length == 0 || trainer.Party.OrderBy(p => p.PartySlot).FirstOrDefault()?.DisplaySpecies == trial.LeadSpecies;
+            var leadReady = trial.LeadSpecies.Length == 0 || GetOrderedParty().FirstOrDefault()?.DisplaySpecies == trial.LeadSpecies;
             if (!leadReady) PveWarning($"Put regular {trial.LeadSpecies} first in your party to lead this trial.");
             if (trial.Id == "trial-battle-bond" && trainer.SpecialTrials.BattleBondUnlocked)
                 ImGui.TextWrapped("Battle Bond unlocked. Open an owned Greninja's Forms menu.");

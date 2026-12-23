@@ -246,7 +246,7 @@ public sealed partial class MainWindow
                 var width = ImGui.CalcTextSize(label).X + 22 * scale;
                 actionX -= width + 6 * scale;
                 ImGui.SetCursorScreenPos(new(actionX, buttonTop));
-                ImGui.BeginDisabled(walkingOffer is not null || busy);
+                ImGui.BeginDisabled(adventureOffer is not null || busy);
                 if (DrawAccentButton(label, new(width, 26 * scale), joined ? PokemonGreen : accent))
                 {
                     joinedOutbreak = joined ? null : report;
@@ -256,7 +256,7 @@ public sealed partial class MainWindow
                 }
                 ImGui.EndDisabled();
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                    ImGui.SetTooltip(walkingOffer is not null ? "Finish or ignore the current encounter first." :
+                    ImGui.SetTooltip(adventureOffer is not null ? "Finish or ignore the current encounter first." :
                         joined ? "Return to your previous encounter mode." : "Guaranteed encounters, even before Tracking unlocks. Normal shiny odds apply.");
             }
             var location = !here ? report.TerritoryName : rare ? "Here · 20% per search" : joined ? "Joined · 100%" : "In this area";

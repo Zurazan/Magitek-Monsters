@@ -43,12 +43,12 @@ public sealed partial class MainWindow
     private static bool IsEventEncounter(EncounterDto encounter) => encounter.HabitatId.StartsWith("event:", StringComparison.Ordinal)
         || encounter.Pokemon.Source == "recurring-event";
 
-    private bool IsEventBattle(BattleSnapshotDto current) => current.Id.Length > 0 && (eventBattleId == current.Id
+    private bool IsEventBattle(BattleSnapshotDto current) => current.Id.Length > 0 && (current.RecurringEvent || eventBattleId == current.Id
         || current.Kind == "wild" && trainer?.ActiveEncounter is { } encounter && encounter.Id == current.Id && IsEventEncounter(encounter));
 
     private (int? Section, string Label) BattleResultDestination(BattleSnapshotDto current)
     {
-        if (IsEventBattle(current) || mainSection == 10 && current is { Kind: "trainer", OpponentId: "legendary-zarude" })
+        if (IsEventBattle(current))
             return (10, "Return to Events");
         if (current.Kind == "trainer" && current.OpponentId.StartsWith("legendary-", StringComparison.Ordinal)
             || current.Kind == "wild" && current.Id.Length > 0 && current.Id == sanctuaryCaptureBattleId)
@@ -98,8 +98,10 @@ public sealed partial class MainWindow
         ImGui.Spacing();
         var rematch = RematchOpponent(current);
         var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var footerInline = width >= (rematch is null ? 290 : 400) * scale + spacing * (rematch is null ? 1 : 2);
-        var partyActionsInline = rematch is not null && width >= 210 * scale + spacing;
+        var healLabel = CenterButtonLabel();
+        var healWidth = Math.Max(100 * scale, PartyButtonWidth(healLabel));
+        var footerInline = width >= (rematch is null ? 190 : 300) * scale + healWidth + spacing * (rematch is null ? 1 : 2);
+        var partyActionsInline = rematch is not null && width >= 110 * scale + healWidth + spacing;
         var footerRows = footerInline ? 1 : rematch is null || partyActionsInline ? 2 : 3;
         var footerHeight = footerRows * (31 * scale + ImGui.GetStyle().ItemSpacing.Y) + ImGui.GetTextLineHeightWithSpacing() + 20 * scale;
         var bodyHeight = Math.Max(1, ImGui.GetContentRegionAvail().Y - footerHeight);
@@ -139,7 +141,7 @@ public sealed partial class MainWindow
         }
         ImGui.EndChild();
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        DrawBattleResultFooter(current, rematch, footerInline, partyActionsInline);
+        DrawBattleResultFooter(current, rematch, footerInline, partyActionsInline, healLabel, healWidth);
         DrawBattleResultEvolutionPopup();
         DrawBattleConsolePopups(current);
     }
@@ -328,7 +330,7 @@ public sealed partial class MainWindow
         return (null, synchronized ? "This capture opportunity has closed." : "Checking your capture opportunity…");
     }
 
-    private void DrawBattleResultFooter(BattleSnapshotDto current, OpponentDto? rematch, bool footerInline, bool partyActionsInline)
+    private void DrawBattleResultFooter(BattleSnapshotDto current, OpponentDto? rematch, bool footerInline, bool partyActionsInline, string healLabel, float healWidth)
     {
         var (_, label) = BattleResultDestination(current);
         var scale = CompanionScale;
@@ -345,14 +347,21 @@ public sealed partial class MainWindow
                 Run(() => RematchTrainer(current, rematch), $"Challenging {rematch.Name} again...");
             ImGui.EndDisabled();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip(restriction ?? "Fight this trainer again with the same Pokémon and challenge rules.");
+            {
+                var lineup = current.Rules?.Challenge is null or "standard"
+                    ? trainer?.PveProgress.CircuitLineups.GetValueOrDefault(rematch.Id) : null;
+                ImGui.SetTooltip(restriction ?? (lineup is null ? "Fight this trainer again with the same Pokémon and challenge rules."
+                    : $"Next lineup\n{string.Join(", ", lineup.TeamSpecies.Select(SpeciesDisplayCatalog.Name))}"));
+            }
             if (partyActionsInline) ImGui.SameLine();
         }
-        ImGui.BeginDisabled(resultTrainerBattle != current.Id || CollectionLocked || trainer?.Party.Any(NeedsRest) != true);
-        if (DrawAccentButton("Heal party", new Vector2(Math.Min(width, 100 * scale), 31 * scale), PokemonGreen)) Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
+        var available = trainer?.CenterRest?.Available ?? (trainer?.Party.Any(NeedsRest) == true);
+        var centerRestriction = CenterRestriction();
+        ImGui.BeginDisabled(resultTrainerBattle != current.Id || CollectionLocked || !available || centerRestriction.Length > 0);
+        if (DrawAccentButton(healLabel, new Vector2(Math.Min(width, healWidth), 31 * scale), PokemonGreen)) Run(HealPartyAtCenter, "Healing your party at the Pokémon Center...");
         ImGui.EndDisabled();
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Pokémon Center: free healing, revival and PP recovery outside battles, capture opportunities, runs and matchmaking.");
-        DrawClippedText(current.FrontierId is not null ? "Frontier health is separate from your party." : current.LeagueId is not null && LeagueBusy ? "League HP, PP and status carry over." : "Heal here or visit the Pokémon Center in Party. Healing is free.", ImGui.GetContentRegionAvail().X, CompanionMuted);
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(centerRestriction.Length > 0 ? centerRestriction : CenterCareDescription());
+        DrawClippedText(current.FrontierId is not null ? "Frontier health is separate from your party." : current.LeagueId is not null && LeagueBusy ? "League HP, PP and status carry over." : "You can also visit the Pokémon Center from Party.", ImGui.GetContentRegionAvail().X, CompanionMuted);
     }
 
     private async Task ReturnFromBattle()
@@ -377,7 +386,24 @@ public sealed partial class MainWindow
         eventBattleId = sanctuaryCaptureBattleId = string.Empty;
         if (section == 8) OpenFrontier();
         else if (section is int destination) mainSection = destination;
+        if (current is { Kind: "wild", Status: not "active" })
+        {
+            if (trainer is { } player && player.ActiveEncounter?.Id == current.Id) player.ActiveEncounter = null;
+            ResumeCompactAdventure();
+        }
         SetStatus("Battle results closed.", quiet: true);
+    }
+
+    private void ReturnFromEscape(BattleSnapshotDto current)
+    {
+        var (section, _) = BattleResultDestination(current);
+        ObserveBattleLogs();
+        if (trainer is { } player && player.ActiveEncounter?.Id == current.Id) player.ActiveEncounter = null;
+        battle = null;
+        eventBattleId = sanctuaryCaptureBattleId = string.Empty;
+        if (mainSection == 0 && section is int destination) mainSection = destination;
+        ResumeCompactAdventure();
+        SetStatus(string.IsNullOrWhiteSpace(current.Error) ? BattleResultPresentation.Outcome(current.Status) : current.Error);
     }
 
     private void CloseBattleResultMoveReview()

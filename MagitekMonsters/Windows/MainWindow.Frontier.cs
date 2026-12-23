@@ -82,7 +82,9 @@ public sealed partial class MainWindow
         {
             case 1: DrawFrontierRewards(current); break;
             case 2: DrawFrontierAchievements(); break;
-            default: DrawFrontierRuns(current, saved); break;
+            default:
+                if (!DrawRogueActivityPause("Battle Frontier paused")) DrawFrontierRuns(current, saved);
+                break;
         }
     }
 

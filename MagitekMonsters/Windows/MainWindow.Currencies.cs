@@ -7,7 +7,7 @@ namespace MagitekMonsters.Windows;
 
 public sealed partial class MainWindow
 {
-    private enum WalletCurrency { Yen, CollectionPoints, BattlePoints, RankTokens }
+    private enum WalletCurrency { Yen, CollectionPoints, BattlePoints, RankTokens, RoguePoints }
 
     private static readonly WalletCurrency[] WalletCurrencies = Enum.GetValues<WalletCurrency>();
     private WalletCurrency walletCurrency;
@@ -18,6 +18,7 @@ public sealed partial class MainWindow
         WalletCurrency.CollectionPoints => "Collection Points",
         WalletCurrency.BattlePoints => "Battle Points",
         WalletCurrency.RankTokens => "Rank Tokens",
+        WalletCurrency.RoguePoints => "Rogue Points",
         _ => "Yen",
     };
 
@@ -26,6 +27,7 @@ public sealed partial class MainWindow
         WalletCurrency.CollectionPoints => CompanionAccent,
         WalletCurrency.BattlePoints => new(0.77f, 0.69f, 0.90f, 1),
         WalletCurrency.RankTokens => new(0.88f, 0.68f, 0.52f, 1),
+        WalletCurrency.RoguePoints => new(0.68f, 0.85f, 0.69f, 1),
         _ => new(0.88f, 0.77f, 0.50f, 1),
     };
 
@@ -46,6 +48,7 @@ public sealed partial class MainWindow
             $"{current.CollectionPoints.Balance:N0} CP",
             $"{current.Frontier.Balance:N0} BP",
             current.PvpProfile.RankTokens is { } tokens ? $"{tokens.Balance:N0} RT" : "Loading...",
+            $"{current.RoguePoints:N0} RP",
         };
         var scale = CompanionScale;
         var padding = new Vector2(10, 7) * scale;
@@ -57,7 +60,7 @@ public sealed partial class MainWindow
         var gap = 7 * scale;
         var available = ImGui.GetContentRegionAvail().X;
         var minimum = tileWidth + padding.X * 2 + gap;
-        var columns = available >= minimum * 4 ? 4 : available >= minimum * 2 ? 2 : 1;
+        var columns = available >= minimum * WalletCurrencies.Length ? WalletCurrencies.Length : available >= minimum * 2 ? 2 : 1;
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(gap / 2, 0));
         if (ImGui.BeginTable("WalletBalances", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
         {
@@ -140,6 +143,10 @@ public sealed partial class MainWindow
                         [("Battle Frontier", () => OpenFrontier())],
                         [("BP Exchange", () => OpenFrontier(exchange: true))]);
                     break;
+                case WalletCurrency.RoguePoints:
+                    DrawWalletWays("Clear the first three Rogue bosses. Earn more by continuing into Endless.",
+                        "Permanently unlock Legendary Sanctuary permits.", [("Rogue", OpenRogue)], [("Sanctuaries", () => mainSection = 9)]);
+                    break;
                 case WalletCurrency.RankTokens:
                     DrawWalletWays("Earn tokens on ranked promotions and at season end.", "Sanctuary permits, Master Balls and Trainer Card cosmetics.",
                         [("Play Ranked", () => { CloseHall(); onlineView = pvpModeIndex = 1; pvpTeamError = string.Empty; mainSection = 4; })],
@@ -195,6 +202,9 @@ public sealed partial class MainWindow
                 break;
             case WalletCurrency.BattlePoints:
                 ImGui.TextWrapped("Owned teams and rentals can earn BP in both brackets. Streaks and achievements award bonuses. You keep earned BP after a run ends.");
+                break;
+            case WalletCurrency.RoguePoints:
+                ImGui.TextWrapped("Rogue Points are paid when the run ends. You can spend RP or Rank Tokens on a permanent Sanctuary permit.");
                 break;
             case WalletCurrency.RankTokens:
                 DrawRankTokenProgress(profile);

@@ -170,7 +170,9 @@ public sealed partial class MainWindow
         var bossWidth = Math.Min(size.X - 8 * scale, Math.Clamp(size.X * .54f, 410 * scale, 560 * scale));
         var plate = top + new Vector2((size.X - bossWidth) / 2, Math.Min(size.Y * .025f, 10 * scale));
         var center = top + size * new Vector2(.5f, .696f);
-        var bossSize = Math.Max(1, Math.Min(center.Y - plate.Y - bossHeight - 4 * scale, Math.Min(size.X * .31f, size.Y * .42f)));
+        var bossSpecies = moveEffectFrame?.Actors?[4]?.Species ?? state.Boss.Species;
+        var bossSize = Math.Max(1, Math.Min(center.Y - plate.Y - bossHeight - 4 * scale, Math.Min(size.X * .31f, size.Y * .42f))
+            * BattleSpriteMotion.FieldScale(bossSpecies));
         draw.PushClipRect(top, end, true);
         DrawDenCavern(room.Den.Theme, top, size);
         DrawBattleEnvironment(top, size);
@@ -185,9 +187,11 @@ public sealed partial class MainWindow
         {
             var shown = moveEffectFrame?.Actors?[slot];
             var name = shown?.Name ?? actor.Name;
+            var species = shown?.Species ?? actor.Species;
+            if (slot != 4) side *= BattleSpriteMotion.FieldScale(species);
             ImGui.SetCursorScreenPos(bottom - new Vector2(side / 2, side));
             if (shown is not null || actor.Hp > 0)
-                DrawBattleMoveSprite(slot, shown?.Species ?? actor.Species, name, shown?.Shiny ?? actor.Shiny,
+                DrawBattleMoveSprite(slot, species, name, shown?.Shiny ?? actor.Shiny,
                     new(side), back: slot != 4, stage: true, mirror: slot is 2 or 3, gender: shown?.Gender ?? actor.Gender);
             if (moveEffectFrame?.Reactions is not null || moveEffectFrame?.Captions is not null)
             {

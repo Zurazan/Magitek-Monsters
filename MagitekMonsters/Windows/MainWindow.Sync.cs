@@ -326,6 +326,7 @@ public sealed partial class MainWindow
                 if (trainer.Party.FirstOrDefault(pokemon => pokemon.Id == vital.PokemonId) is { } pokemon) pokemon.Vitals = vital;
         if (BattleChoiceRequest.InventoryItem(choice) is { } item) ConsumeLocalItem(item);
         if (next.Status != "active") refreshState.Trainer();
+        if (next is { Kind: "wild", Status: "fled" }) ReturnFromEscape(next);
     }
 
     private void ConsumeLocalItem(string itemId)

@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window, IDisposable
         get => trainerState;
         set
         {
-            if (trainerState?.User.Id != value?.User.Id) { ResetAdventure(); walkSearchRetryAt = default; giftPage = 0; headerFeedback.Clear(); ResetTrainerProfiles(); ResetEvTrainingPlanner(); ResetTeamAnalysis(); ResetCollectionWishlist(); ResetStorageSearches(); ResetBattleLog(); ResetRegionalLeagues(); ResetFrontierDesk(); ResetMartCatalog(); ResetPokemonBuildCache(); ResetTrading(); ResetFriends(); ResetBrowseCaches(); ResetSanctuaries(); ResetPokemonSummary(); }
+            if (trainerState?.User.Id != value?.User.Id) { ResetAdventure(); walkSearchRetryAt = default; giftPage = 0; headerFeedback.Clear(); ResetTrainerProfiles(); ResetEvTrainingPlanner(); ResetTeamAnalysis(); ResetCollectionWishlist(); ResetStorageSearches(); ResetBattleLog(); ResetRegionalLeagues(); ResetFrontierDesk(); ResetMartCatalog(); ResetPokemonBuildCache(); ResetTrading(); ResetFriends(); ResetBrowseCaches(); ResetSanctuaries(); ResetRogue(); ResetPokemonSummary(); }
             else if (value is not null && trainerState is not null)
                 RequestPokedexIfChanged(trainerState.Pokedex, value.Pokedex);
             navigationAlertTrainer = null;
@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         this.plugin = plugin;
         battleLogArchive = plugin.BattleLogs;
+        compactAdventureWindow = new CompactAdventureWindow(this);
         SizeConstraints = new WindowSizeConstraints
         {
             MinimumSize = new Vector2(780, 560),
@@ -305,6 +306,7 @@ public sealed partial class MainWindow : Window, IDisposable
         if (seenSaveAt is { } due && DateTimeOffset.UtcNow >= due) FlushSeen();
         ApplyLiveUpdates();
         PrioritizeBattleUpdates();
+        ObserveCompactAdventure();
         ObserveAdventure();
         ObserveBattleLogs();
         if (plugin.Api.Update.Required)
@@ -314,8 +316,8 @@ public sealed partial class MainWindow : Window, IDisposable
             UpdateNotifications();
             return;
         }
-        if (!initialized && !IsOpen) { UpdateNotifications(); return; }
-        if (IsOpen && DateTimeOffset.UtcNow >= nextEnvironmentReadAt)
+        if (!initialized && !CompanionOpen) { UpdateNotifications(); return; }
+        if (CompanionOpen && DateTimeOffset.UtcNow >= nextEnvironmentReadAt)
         {
             nextEnvironmentReadAt = DateTimeOffset.UtcNow.AddSeconds(1);
             (evolutionEnvironment, evolutionEnvironmentLabel) = EvolutionEnvironment.Read(CurrentEvolutionTheme);
@@ -328,7 +330,7 @@ public sealed partial class MainWindow : Window, IDisposable
             initialized = true;
             Run(Initialize, "Connecting to Magitek Monsters...");
         }
-        else if (IsOpen && !busy && trainer is null && sessionRetryAt <= DateTimeOffset.UtcNow)
+        else if (CompanionOpen && !busy && trainer is null && sessionRetryAt <= DateTimeOffset.UtcNow)
             Run(LoadSession, "Reconnecting to Magitek Monsters...");
         else if (trainer is null && sessionRetryAt is null && !busy && (catalogError is not null || catalogRefreshRequested || loadedCatalogGeneration != plugin.Api.Catalogs.Generation)
             && DateTimeOffset.UtcNow >= nextCatalogRetryAt)
@@ -386,7 +388,7 @@ public sealed partial class MainWindow : Window, IDisposable
             BackgroundGifts();
         else if (ShouldRefreshHallPreview(now))
             BackgroundHallPreview(pvpStatus!.Profile.Season.Id);
-        else if (IsOpen && trainer is { StarterChosen: true } && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
+        else if (CompanionOpen && trainer is { StarterChosen: true } && battle?.Status != "active" && pvpStatus?.Battle?.Status != "active" && raidRoom?.Status != "active")
             RefreshFieldReports();
     }
 
@@ -445,6 +447,7 @@ public sealed partial class MainWindow : Window, IDisposable
             DrawNavigationItem("Battle Frontier", 8, 32 * scale);
             DrawNavigationItem("Cooperative Dens", 12, 32 * scale);
             DrawNavigationItem("Sanctuaries", 9, 32 * scale);
+            DrawNavigationItem("Rogue", RogueSection, 32 * scale);
             DrawNavigationItem("Online Battles", 4, 32 * scale);
             DrawNavigationItem("Leaderboards", 18, 32 * scale);
             ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
@@ -461,12 +464,13 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.PopStyleColor(); ImGui.PopStyleVar();
         ImGui.SameLine(0, gap);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(14, 12) * scale);
-        var consoleVisible = mainSection == 4 && pvpStatus?.Battle is not null
+        var consoleVisible = mainSection == RogueSection && rogueState?.Run?.Battle is not null
+            || mainSection == 4 && pvpStatus?.Battle is not null
             || mainSection == 0 && battle?.Kind == "wild"
             || mainSection == 3 && battle is not null && battle.Kind != "wild"
             || mainSection == 8 && battle?.FrontierId is not null
             || mainSection == 9 && battle?.Kind == "trainer" && battle.OpponentId.StartsWith("legendary-", StringComparison.Ordinal)
-            || mainSection == 10 && battle is { Kind: "trainer", OpponentId: "legendary-zarude" };
+            || mainSection == 10 && battle is { Kind: "trainer" } eventBattle && IsEventBattle(eventBattle);
         if (ImGui.BeginChild("CompanionPage", new Vector2(Math.Max(1, available.X - navigationWidth - gap), bodyHeight), false,
                 consoleVisible || mainSection == 17 || mainSection == 12 && raidRoom?.Status == "active" ? FixedBattlePanel : ImGuiWindowFlags.None))
         {
@@ -497,6 +501,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 case 16: DrawTrading(); break;
                 case 17: DrawFriends(); break;
                 case 18: DrawLeaderboards(); break;
+                case RogueSection: DrawRogue(); break;
                 default: mainSection = 0; DrawAdventure(); break;
             }
         }
@@ -606,6 +611,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void DrawAdventure()
     {
+        if (DrawRogueActivityPause("Adventure paused")) return;
         if (LeagueBusy || FrontierBusy || battle is { Kind: "trainer", Status: "active" })
         {
             DrawSectionHeader("ADVENTURE PAUSED", "Your battle or checkpoint is saved");
@@ -630,6 +636,17 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void DrawEncounter(EncounterDto encounter)
     {
+        if (encounter.TerritoryId > 0)
+        {
+            if (busy || adventureBattleRequested != encounter.Id)
+            {
+                ImGui.TextDisabled("Opening wild battle...");
+                if (!busy) Run(() => EnterWildBattle(encounter), "Opening wild battle...");
+            }
+            else if (DrawAccentButton("Resume wild battle", new Vector2(180, 32), PokemonBlue))
+                Run(() => EnterWildBattle(encounter), "Resuming the wild battle...");
+            return;
+        }
         var pokemon = encounter.Pokemon;
         var name = pokemon.Shiny ? $"★ {pokemon.DisplaySpecies}" : pokemon.DisplaySpecies;
         ImGui.TextColored(pokemon.Shiny ? new Vector4(1f, 0.75f, 0.15f, 1f) : Vector4.One, $"A wild {name} appeared!");
@@ -649,6 +666,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void DrawPve()
     {
+        if (DrawRogueActivityPause("PvE League paused")) return;
         if (FrontierBusy && mainSection != 8)
         {
             ImGui.TextWrapped("Your saved run is in Battle Frontier. Continue or end it before starting another challenge.");
@@ -1105,7 +1123,8 @@ public sealed partial class MainWindow : Window, IDisposable
     private void ShowWildBattle(BattleSnapshotDto snapshot, bool fromEvent)
     {
         ApplyBattleResponse(snapshot);
-        if (fromEvent && battle is not null) eventBattleId = battle.Id;
+        if (battle is null) return;
+        if (fromEvent) eventBattleId = battle.Id;
         nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         SetStatus("Wild battle ready. Choose your action.");
     }
@@ -1178,6 +1197,14 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async Task ChooseBattle(string choice)
     {
+        if (mainSection == RogueSection && rogueState?.Run?.Battle is { } rogueBattle)
+        {
+            battleMoveEffects?.Skip();
+            try { await RogueAction("turn", choice); }
+            catch (ApiException error) when (error is { StatusCode: 503, Code: "server_busy" })
+            { DelayBattleAction(rogueBattle, error); }
+            return;
+        }
         if (battle is not { } current || BattleActionRetryNotice(current) is not null) return;
         battleMoveEffects?.Skip();
         try
@@ -1193,8 +1220,10 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             ApplyBattleResponse(await InSession(plugin.Api.GetBattle(current.Id)));
             refreshState.Trainer();
+            if (battle is null) return;
             throw;
         }
+        if (battle is null) return;
         nextBattlePollAt = DateTimeOffset.UtcNow.AddSeconds(1);
         SetStatus(battle.Status == "lost" && battle.CurrencyLost > 0 ? $"Defeat. Lost ¥ {battle.CurrencyLost:N0}."
             : battle.OpponentRetired && battle.Status != "active" ? "Battle cancelled. No penalty was applied."
@@ -1427,6 +1456,7 @@ public sealed partial class MainWindow : Window, IDisposable
         pvpRecoveryPending = false;
         battleRecoveryId = null;
         observedEncounter = null;
+        adventureBattleRequested = null;
         encounterRefreshAt = null;
         trainer = null;
         nextGiftRefreshAt = shopRetryAfter = default;

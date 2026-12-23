@@ -241,19 +241,41 @@ public sealed partial class MainWindow
             var balance = trainer?.PvpProfile.RankTokens?.Balance ?? 0;
             var owned = trainer?.Legendary.Permits.Contains(boss.Id) == true;
             var name = SanctuaryCatalog.Name(boss);
-            ImGui.TextWrapped($"Spend {boss.Price:N0} RT to permanently unlock the Sanctuary for {name}? Each capture attempt requires a new victory.");
-            ImGui.TextColored(PokemonYellow, $"Balance: {balance:N0} RT");
-            if (DrawConfirmationActions("Unlock Sanctuary", PokemonYellow, busy || owned || boss.Final || balance < boss.Price || trainer is null, onCancel: () => pendingLegendaryPermit = null))
+            var rogue = trainer?.RoguePoints ?? 0;
+            var price = RogueEconomy.PermitPrice(boss.Price);
+            ImGui.TextWrapped($"Unlock the Sanctuary for {name}. Each capture attempt requires a new victory.");
+            ImGui.TextColored(PokemonYellow, $"{balance:N0} RT available");
+            ImGui.SameLine();
+            ImGui.TextColored(CompanionAccent, $"{rogue:N0} RP available");
+            var blocked = busy || owned || boss.Final || trainer is null;
+            ImGui.BeginDisabled(blocked || balance < boss.Price);
+            if (DrawAccentButton($"Pay {boss.Price:N0} RT", Vector2.Zero, PokemonYellow)) BuyPermit("rt");
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(blocked || rogue < price);
+            if (DrawAccentButton($"Pay {price:N0} RP", Vector2.Zero, CompanionAccent)) BuyPermit("rp");
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            if (DrawAccentButton("Cancel", Vector2.Zero, CompanionMuted))
             {
-                var request = legendaryRequests.GetOrAdd(boss.Id, _ => Guid.NewGuid().ToString());
+                pendingLegendaryPermit = null;
+                ImGui.CloseCurrentPopup();
+            }
+
+            void BuyPermit(string currency)
+            {
+                var key = boss.Id + "/" + currency;
+                var request = legendaryRequests.GetOrAdd(key, _ => Guid.NewGuid().ToString());
+                pendingLegendaryPermit = null;
+                ImGui.CloseCurrentPopup();
                 Run(async () =>
                 {
-                    trainer = await InSession(plugin.Api.BuyLegendaryPermit(request, boss.Id));
-                    legendaryRequests.TryRemove(boss.Id, out _);
+                    trainer = await InSession(plugin.Api.BuyLegendaryPermit(request, boss.Id, currency == "rp" ? currency : null));
+                    legendaryRequests.TryRemove(key, out _);
+                    if (rogueState is not null) rogueState.Points = trainer.RoguePoints;
                     if (legendaryAvailability == 2 && selectedSanctuary == boss.Id) FocusSanctuary(boss.Id);
                     SetStatus("Permanent sanctuary permit unlocked.");
                 }, "Purchasing the permanent permit...");
-                pendingLegendaryPermit = null; ImGui.CloseCurrentPopup();
             }
         }
         EndConfirmationModal();

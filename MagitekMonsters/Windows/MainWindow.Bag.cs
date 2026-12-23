@@ -35,49 +35,56 @@ public sealed partial class MainWindow
     private void DrawBag()
     {
         if (trainer is null) return;
-        var scale = CompanionScale;
         var owned = OwnedBag();
         DrawSectionHeader("Bag", $"{owned.Count:N0} item types / {owned.Sum(entry => (long)entry.Quantity):N0} items owned");
-        DrawBagPockets(owned);
-        ImGui.Spacing();
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.InputTextWithHint("##BagSearch", "Search owned items or descriptions...", ref bagSearch, 100)) bagPage = 0;
+        DrawBagFilters(owned, BagInventory.Pockets, ref bagPocket, ref bagPage, ref bagSearch);
         var entries = GetBagItems(owned);
-        if (!entries.Any(entry => entry.Item.Id == selectedBagItem)) selectedBagItem = entries.FirstOrDefault()?.Item.Id;
+        DrawBagPanels(entries, ref selectedBagItem, ref bagPage,
+            owned.Count == 0 ? "Your Bag is empty. Visit the Poké Mart or earn rewards to stock up." : "No owned items match this pocket and search.",
+            DrawBagDetails);
+    }
+
+    private void DrawBagPanels(List<BagEntry> entries, ref string? selection, ref int page, string emptyMessage, Action<BagEntry> drawDetails)
+    {
+        var scale = CompanionScale;
+        var requestedId = selection;
+        var selected = entries.Find(entry => entry.Item.Id == requestedId);
+        selection = selected?.Item.Id ?? entries.FirstOrDefault()?.Item.Id;
         ImGui.Spacing();
         var layout = CompanionLayout.Selection(ImGui.GetContentRegionAvail().X, ImGui.GetContentRegionAvail().Y, scale);
         var listHeight = layout.SideBySide ? layout.Height : Math.Min(340 * scale, Math.Max(120 * scale, layout.Height * 0.5f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("BagItems", new Vector2(layout.ListWidth, listHeight), false);
-        DrawPager("Bag", ref bagPage, entries.Count, 12);
-        if (entries.Count == 0) ImGui.TextWrapped(owned.Count == 0 ? "Your Bag is empty. Visit the Poké Mart or earn rewards to stock up." : "No owned items match this pocket and search.");
-        foreach (var entry in entries.Skip(bagPage * 12).Take(12))
-            if (DrawBagItemRow(entry, entry.Item.Id == selectedBagItem)) selectedBagItem = entry.Item.Id;
+        DrawPager("Bag", ref page, entries.Count, 12);
+        if (entries.Count == 0) ImGui.TextWrapped(emptyMessage);
+        foreach (var entry in entries.Skip(page * 12).Take(12))
+            if (DrawBagItemRow(entry, entry.Item.Id == selection)) selection = entry.Item.Id;
         ImGui.EndChild();
         ImGui.PopStyleVar();
         if (layout.SideBySide) ImGui.SameLine(0, 12 * scale); else ImGui.Spacing();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 12) * scale);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, CompanionSurface);
         ImGui.BeginChild("BagDetails", new Vector2(layout.DetailWidth, layout.SideBySide ? layout.Height : 360 * scale), false);
-        var selected = entries.FirstOrDefault(entry => entry.Item.Id == selectedBagItem);
+        var selectedId = selection;
+        selected = entries.Find(entry => entry.Item.Id == selectedId);
         if (selected is null) ImGui.TextWrapped("Select an owned item to see its details and where to use it.");
-        else DrawBagDetails(selected);
+        else drawDetails(selected);
         ImGui.EndChild();
         ImGui.PopStyleColor(); ImGui.PopStyleVar();
     }
 
-    private void DrawBagPockets(List<BagEntry> owned)
+    private static void DrawBagFilters(List<BagEntry> owned, (string Label, string Id)[] pockets, ref int selected, ref int page, ref string search)
     {
-        bagPocket = Math.Clamp(bagPocket, 0, BagInventory.Pockets.Length - 1);
+        selected = Math.Clamp(selected, 0, pockets.Length - 1);
         var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-        for (var index = 0; index < BagInventory.Pockets.Length; index++)
+        for (var index = 0; index < pockets.Length; index++)
         {
-            var pocket = BagInventory.Pockets[index];
+            var pocket = pockets[index];
             if (index > 0) SameLineIfFits(pocket.Label, right);
-            if (DrawAccentSmallButton(pocket.Label, bagPocket == index ? CompanionAccent : CompanionMuted))
+            if (DrawAccentSmallButton(pocket.Label, selected == index ? CompanionAccent : CompanionMuted))
             {
-                bagPocket = index;
-                bagPage = 0;
+                selected = index;
+                page = 0;
             }
             if (ImGui.IsItemHovered())
             {
@@ -85,6 +92,9 @@ public sealed partial class MainWindow
                 ImGui.SetTooltip($"{count:N0} item type{(count == 1 ? "" : "s")}");
             }
         }
+        ImGui.Spacing();
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.InputTextWithHint("##BagSearch", "Search owned items or descriptions...", ref search, 100)) page = 0;
     }
 
     private bool DrawBagItemRow(BagEntry entry, bool selected)
@@ -116,15 +126,21 @@ public sealed partial class MainWindow
         return clicked;
     }
 
-    private void DrawBagDetails(BagEntry entry)
+    private void DrawBagItemInfo(BagEntry entry)
     {
-        var item = entry.Item; var scale = CompanionScale;
-        DrawItemImage(item.Id, new Vector2(64 * scale));
+        var item = entry.Item;
+        DrawItemImage(item.Id, new Vector2(64 * CompanionScale));
         ImGui.TextWrapped(item.Name);
         ImGui.TextColored(CompanionAccent, $"Owned: {entry.Quantity:N0}");
         ImGui.TextDisabled(BagInventory.PocketLabel(item));
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
         ImGui.TextWrapped(item.Description);
+    }
+
+    private void DrawBagDetails(BagEntry entry)
+    {
+        var item = entry.Item; var scale = CompanionScale;
+        DrawBagItemInfo(entry);
         if (item.AcquisitionNote.Length > 0)
         {
             ImGui.Spacing(); ImGui.TextColored(CompanionMuted, "How to obtain");
@@ -146,7 +162,7 @@ public sealed partial class MainWindow
         else if (action is BagAction.Medicine or BagAction.Catch)
         {
             var catchItem = action == BagAction.Catch;
-            ImGui.TextWrapped(catchItem ? "Use from Catch during a wild battle. Boss capture opportunities still require a victory first." : "Use from Bag during PvE battles, subject to the challenge's medicine rules. Outside combat, the Pokémon Center in Party heals, revives and restores PP for free.");
+            ImGui.TextWrapped(catchItem ? "Use from Catch during a wild battle. Boss capture opportunities still require a victory first." : "Use from Bag during PvE battles, subject to the challenge's medicine rules. Outside combat, visit the Pokémon Center from Party.");
             var available = battle is { Status: "active" } && (!catchItem || battle.Kind == "wild");
             ImGui.BeginDisabled(busy || !available);
             if (DrawAccentButton(catchItem ? "Open battle Catch" : "Open battle Bag", new Vector2(-1, 32 * scale), CompanionAccent)) OpenBattleFromBag(item, catchItem);
@@ -193,17 +209,20 @@ public sealed partial class MainWindow
 
     private void DrawBagPokemonActions(ShopItemDto item, BagAction action)
     {
-        var party = trainer!.Party.OrderBy(pokemon => pokemon.PartySlot).ToList();
-        if (!party.Any(pokemon => pokemon.Id == bagPokemonId)) bagPokemonId = party.FirstOrDefault()?.Id;
-        var pokemon = party.FirstOrDefault(pokemon => pokemon.Id == bagPokemonId);
+        var party = GetOrderedParty();
+        var pokemon = Array.Find(party, member => member.Id == bagPokemonId) ?? party.FirstOrDefault();
+        bagPokemonId = pokemon?.Id;
         ImGui.SetNextItemWidth(-1);
         if (ImGui.BeginCombo("##BagPokemon", pokemon is null ? "No party Pokémon" : $"{pokemon.Nickname} / Lv. {pokemon.Level}"))
         {
             foreach (var option in party)
-                if (ImGui.Selectable($"{option.Nickname} / Lv. {option.Level}##{option.Id}", option.Id == bagPokemonId)) bagPokemonId = option.Id;
+                if (ImGui.Selectable($"{option.Nickname} / Lv. {option.Level}##{option.Id}", option.Id == bagPokemonId))
+                {
+                    pokemon = option;
+                    bagPokemonId = option.Id;
+                }
             ImGui.EndCombo();
         }
-        pokemon = party.FirstOrDefault(pokemon => pokemon.Id == bagPokemonId);
         ImGui.BeginDisabled(CollectionLocked || pokemon is null || pokemon.FusionHostId.Length > 0);
         var (panel, label) = action switch
         {
@@ -238,8 +257,7 @@ public sealed partial class MainWindow
     private void OpenBattleFromBag(ShopItemDto item, bool catchItem)
     {
         if (battle is not { Status: "active" } current) return;
-        mainSection = current.Kind == "wild" ? 0 : current.FrontierId is not null ? 8
-            : current.OpponentId == "legendary-zarude" ? 10 : current.OpponentId.StartsWith("legendary-", StringComparison.Ordinal) ? 9 : 3;
+        mainSection = current.Kind == "wild" ? 0 : BattleResultDestination(current).Section ?? 3;
         battleMenu = catchItem ? BattleMenu.Catch : BattleMenu.Bag;
         battleMenuStamp = (current.Id, current.Turn, current.PlayerActive?.Ident);
         if (catchItem) battleBallId = item.Id; else battleMedicineId = item.Id;

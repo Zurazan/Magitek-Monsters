@@ -365,12 +365,12 @@ public sealed partial class MainWindow
             DrawClippedText($"{(own.Species.EndsWith("-Gmax", StringComparison.Ordinal) ? "Gigantamax" : "Dynamax")} / {own.DynamaxTurns} rounds", width, PokemonYellow);
             return;
         }
-        var options = new List<(string Id, string Label)>(3);
+        var options = ModifierOptions();
         if (own.CanMega) options.Add(("mega", "Mega Evolve"));
         if (own.CanUltra) options.Add(("ultra", "Ultra Burst"));
         if (own.CanTera) options.Add(("terastallize", "Terastallize"));
         if (own.CanDynamax) options.Add(("dynamax", own.MaxMoves?.Gigantamax is { Length: > 0 } ? "Gigantamax" : "Dynamax"));
-        if (own.ZMoves?.Any(move => move is not null) == true) options.Add(("zmove", "Use Z-Move"));
+        if (own.ZMoves?.Exists(move => move is not null) == true) options.Add(("zmove", "Use Z-Move"));
         raidModifier = DrawModifierButtons(options, raidModifier, width, own.Species.Length > 0 ? $"{own.Species}’s moves" : "");
     }
     private static string RaidTransformationLabel(string value) => value switch {

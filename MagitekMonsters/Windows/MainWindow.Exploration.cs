@@ -15,9 +15,10 @@ public sealed partial class MainWindow
 {
     private bool tracking;
     private FieldReportDto? joinedOutbreak;
-    private EncounterDto? walkingOffer;
+    private EncounterDto? adventureOffer;
     private EncounterDto? walkedPastOffer;
-    private EncounterDto? respondingToWalk;
+    private EncounterDto? respondingToOffer;
+    private string? adventureBattleRequested;
     private DateTimeOffset walkAwayRetryAt;
     private DateTimeOffset walkSearchRetryAt;
     private AdventureWalk walk;
@@ -36,7 +37,7 @@ public sealed partial class MainWindow
         adventureGeneration++;
         tracking = adventureNotCaughtOnly = adventureWishlistOnly = showHabitatJournal = false;
         targetIndex = inspectedSpecies = 0;
-        walkingOffer = walkedPastOffer = respondingToWalk = null;
+        adventureOffer = walkedPastOffer = respondingToOffer = null;
         walkAwayRetryAt = default;
         joinedOutbreak = null;
         adventureConditions = null;
@@ -54,12 +55,12 @@ public sealed partial class MainWindow
                 Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territory)?.TerritoryIntendedUse.RowId);
         }
         if (trainer is null || territory == 0) { walk.Pause(); return; }
-        if (trainer.ActiveEncounter is not null || inHousingInterior) walkingOffer = null;
-        if (walkingOffer is { } offer && !ReferenceEquals(offer, respondingToWalk) && !WalkingBlocked()
+        if (trainer.ActiveEncounter is not null) adventureOffer = null;
+        if (!ManualSearch && adventureOffer is { } offer && !ReferenceEquals(offer, respondingToOffer) && !WalkingBlocked()
             && Plugin.ObjectTable?.LocalPlayer is { } player)
             ObserveWalkAway(player.Position, Environment.TickCount64);
-        else if (walkingOffer is not null || !IsOpen || mainSection != 0) walk.Pause();
-        if (!IsOpen || mainSection != 0) return;
+        else if (adventureOffer is not null || !AdventureOpen) walk.Pause();
+        if (!AdventureOpen) return;
         if (joinedOutbreak is not null && joinedOutbreak != LocalFieldReport(territory)) joinedOutbreak = null;
     }
 
@@ -75,15 +76,16 @@ public sealed partial class MainWindow
     }
 
     private bool CanWalk(uint territory) =>
-        IsOpen && territory != 0 && !ManualSearch && !CollectionLocked && DateTimeOffset.UtcNow >= walkSearchRetryAt &&
+        AdventureOpen && territory != 0 && !ManualSearch && !CollectionLocked && !RogueRunActive && DateTimeOffset.UtcNow >= walkSearchRetryAt &&
         PartyReady && habitat is { Species.Count: > 0 } && (!tracking || AdventureTarget is not null) &&
         plugin.Connection.State == ServerConnectionState.Connected && !WalkingBlocked() &&
         !ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup);
 
     private void CheckWalking(uint territory, TerritoryContextInfo context)
     {
-        if (walkingOffer is not null) return;
+        if (adventureOffer is not null) return;
         var frame = ImGui.GetFrameCount();
+        if (frame == lastWalkFrame) return;
         if (frame != lastWalkFrame + 1) walk.Pause();
         lastWalkFrame = frame;
         if (!CanWalk(territory) || Plugin.ObjectTable.LocalPlayer is not { } player)
@@ -97,11 +99,11 @@ public sealed partial class MainWindow
 
     private void ObserveWalkAway(Vector3 position, long now)
     {
-        if (walkingOffer is not { } offer || !walk.Advance(position, now, hasOffer: true, mounted: MountedTravel)) return;
+        if (adventureOffer is not { } offer || !walk.Advance(position, now, hasOffer: true, mounted: MountedTravel)) return;
         walkedPastOffer = offer;
         walkAwayRetryAt = default;
-        walkingOffer = null;
-        if (IsOpen && mainSection == 0 && !busy) SetStatus("You moved on.", quiet: true);
+        adventureOffer = null;
+        if (AdventureOpen && !busy) SetStatus("You moved on.", quiet: true);
     }
 
     private bool ShouldDismissWalkedPastOffer(DateTimeOffset now) => walkedPastOffer is not null
@@ -154,7 +156,7 @@ public sealed partial class MainWindow
         var request = new WildSearchRequest(territory, context.LocalizedName, context.EnglishName, context.RegionName,
             context.ZoneName, AdventureTarget, weather);
         EncounterDto found;
-        try { found = await InSession(plugin.Api.Search(request, walking, disposeCancellation.Token)); }
+        try { found = await InSession(plugin.Api.PreviewWildEncounter(request, disposeCancellation.Token)); }
         catch (ApiException error) when (walking && (error.StatusCode == 429 || error is { StatusCode: 503, Code: "server_busy" }))
         {
             ExtendRetry(ref walkSearchRetryAt, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, error));
@@ -166,45 +168,47 @@ public sealed partial class MainWindow
             ExtendRetry(ref walkSearchRetryAt, ApiRetry.BackgroundRetryAt(DateTimeOffset.UtcNow, response));
             throw;
         }
-        if (found.Status == "offered")
+        catch (ApiException error) when (!walking && error.StatusCode == 429)
         {
-            backgroundResults.Enqueue(() =>
-            {
-                if (generation != adventureGeneration || trainer is null || trainer.ActiveEncounter is not null) return;
-                walkingOffer = found;
-                walkedPastOffer = null;
-                RememberSeen(found.Pokemon);
-                SetStatus($"A wild {found.Pokemon.DisplaySpecies} appeared!", quiet: true);
-            });
+            SetStatus(error.Message, isError: true);
             return;
         }
-        await InSession(EnterWildBattle(found));
+        if (found.Status != "offered") throw new InvalidOperationException("The server did not return a wild encounter preview.");
+        backgroundResults.Enqueue(() =>
+        {
+            if (generation != adventureGeneration || trainer is null || trainer.ActiveEncounter is not null) return;
+            adventureOffer = found;
+            walkedPastOffer = null;
+            RememberSeen(found.Pokemon);
+            SetStatus($"A wild {found.Pokemon.DisplaySpecies} appeared!", quiet: true);
+        });
     }
 
     private async Task RespondToOffer(EncounterDto offer, bool ignore)
     {
         var request = new WildOfferRequest(Guid.Parse(offer.Id), offer.TerritoryId, ignore);
-        respondingToWalk = offer;
+        respondingToOffer = offer;
         try
         {
             var result = await InSession(plugin.Api.RespondToEncounter(request, disposeCancellation.Token));
-            walkingOffer = null;
+            if (ReferenceEquals(adventureOffer, offer)) adventureOffer = null;
             if (ignore) SetStatus("You left the Pokémon alone.", quiet: true);
             else await InSession(EnterWildBattle(result));
         }
         catch (ApiException ex) when (ex.Code == "offer_expired")
         {
-            walkingOffer = null;
+            if (ReferenceEquals(adventureOffer, offer)) adventureOffer = null;
             SetStatus(ex.Message);
         }
         finally
         {
-            if (ReferenceEquals(respondingToWalk, offer)) respondingToWalk = null;
+            if (ReferenceEquals(respondingToOffer, offer)) respondingToOffer = null;
         }
     }
 
     private async Task EnterWildBattle(EncounterDto encounter)
     {
+        adventureBattleRequested = encounter.Id;
         trainer!.ActiveEncounter = encounter;
         var generation = sessionResponses.Generation;
         backgroundResults.Enqueue(() =>

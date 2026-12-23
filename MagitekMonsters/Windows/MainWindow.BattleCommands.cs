@@ -17,7 +17,7 @@ public sealed partial class MainWindow
         var origin = ImGui.GetCursorScreenPos();
         var width = ImGui.GetContentRegionAvail().X;
         var panel = Math.Max(1, width * .50f - gap);
-        var button = new Vector2(Math.Max(1, (width - panel - 2 * gap) / 2), Math.Max(1, (height - gap) / 2));
+        var buttonHeight = Math.Max(1, (height - gap) / 2);
         var draw = ImGui.GetWindowDrawList();
         var margin = Math.Min(17 * scale, panel * .065f);
         var wild = !pvp && current.Kind == "wild";
@@ -31,7 +31,7 @@ public sealed partial class MainWindow
             ImGui.GetColorU32(new Vector4(.66f, .72f, .8f, 1)), gap, ImDrawFlags.None, 2 * scale);
         var font = ImGui.GetFontSize() * Math.Clamp(body / Math.Max(1, ImGui.CalcTextSize(title).X), .94f, 1.34f);
         var rowHeight = Math.Min(36 * scale, height * .23f);
-        var rowY = origin.Y + height * (wild ? .49f : .63f) - rowHeight * .5f;
+        var rowY = origin.Y + height * .63f - rowHeight * .5f;
         var textPos = origin + new Vector2(margin, Math.Max(1, (rowY - origin.Y - font) * .5f));
         draw.PushClipRect(origin, origin + new Vector2(panel, rowY - origin.Y), true);
         draw.AddText(ImGui.GetFont(), font, textPos, ImGui.GetColorU32(CommandInk), title, body);
@@ -54,17 +54,15 @@ public sealed partial class MainWindow
             if (ImGui.IsMouseHoveringRect(position, position + icon))
                 ImGui.SetTooltip($"{CleanIdent(member.Ident)} / {hp.Label}");
         }
-        if (wild)
-        {
-            var catchSize = new Vector2(Math.Min(body, 97 * scale), Math.Min(31 * scale, height * .23f));
-            ImGui.SetCursorScreenPos(new(origin.X + margin, origin.Y + height * .82f - catchSize.Y / 2));
-            if (CommandButton("Catch", catchSize, new(1, .83f, .46f, 1))) menu = BattleMenu.Catch;
-        }
         bool Option(int index, string label, Vector4 color, bool enabled = true, string? reason = null)
         {
-            ImGui.SetCursorScreenPos(origin + new Vector2(panel + gap + (button.X + gap) * (index % 2), (button.Y + gap) * (index / 2)));
+            var bottom = index >= 2;
+            var columns = wild && bottom ? 3 : 2;
+            var buttonWidth = Math.Max(1, (width - panel - columns * gap) / columns);
+            ImGui.SetCursorScreenPos(origin + new Vector2(
+                panel + gap + (buttonWidth + gap) * (bottom ? index - 2 : index), bottom ? buttonHeight + gap : 0));
             ImGui.BeginDisabled(!enabled);
-            var pressed = CommandButton(label, button, color);
+            var pressed = CommandButton(label, new(buttonWidth, buttonHeight), color);
             ImGui.EndDisabled();
             if (!enabled && reason is not null && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ImGui.SetTooltip(reason);
@@ -77,8 +75,13 @@ public sealed partial class MainWindow
             if (Option(2, "Field", CommandGold)) ImGui.OpenPopup("Battle field");
             DrawFieldOverview(current);
         }
+        else if (wild)
+        {
+            if (Option(2, "Catch", CommandGold, canUseBag, "No Bag action available this turn.")) menu = BattleMenu.Catch;
+            if (Option(3, "Bag", new(.63f, .78f, .98f, 1), canUseBag, "No Bag action available this turn.")) menu = BattleMenu.Bag;
+        }
         else if (Option(2, "Bag", CommandGold, canUseBag, "No Bag action available this turn.")) menu = BattleMenu.Bag;
-        var exit = Option(3, wild ? "Run" : "Forfeit", new(.77f, .7f, .99f, 1));
+        var exit = Option(wild ? 4 : 3, wild ? "Run" : "Forfeit", new(.77f, .7f, .99f, 1));
         if (!wild) DrawForfeitConfirmation(pvp, exit);
         else if (exit) Run(() => ChooseBattle("run"), "Trying to escape...");
         else if (ImGui.IsItemHovered()) ImGui.SetTooltip("A failed escape costs a turn. Repeated attempts improve your odds.");

@@ -37,25 +37,4 @@ public sealed partial class MainWindow
         ImGui.EndGroup();
         ImGui.TreePop();
     }
-
-    private void DrawEvolutionButton(PokemonDto pokemon, EvolutionOptionDto evolution)
-    {
-        var id = $"{pokemon.Id}{evolution.TargetSpecies}";
-        if (DrawAccentButton($"EVOLVE → {EvolutionLabel(evolution.TargetSpecies)}##Evolve{id}", Vector2.Zero, PokemonYellow))
-        {
-            if (evolution.TargetAppearance.Length == 0)
-                Run(() => EvolvePokemon(pokemon.Id, evolution.TargetSpecies), $"Evolving {pokemon.Nickname}...");
-            else ImGui.OpenPopup($"Confirm Alcremie##{id}");
-        }
-        if (!BeginConfirmationModal($"Confirm Alcremie##{id}")) return;
-        DrawPokemonImage(evolution.TargetAppearance, pokemon.Shiny, new Vector2(64, 64), pokemon.Gender);
-        ImGui.TextColored(PokemonBlue, evolution.TargetAppearance["Alcremie-".Length..].Replace('-', ' '));
-        ImGui.TextWrapped("This consumes the held Sweet. Both cream and decoration are permanent.");
-        if (DrawConfirmationActions("Confirm evolution", PokemonGreen, CollectionLocked))
-        {
-            Run(() => EvolvePokemon(pokemon.Id, evolution.TargetSpecies), $"Evolving {pokemon.Nickname}...");
-            ImGui.CloseCurrentPopup();
-        }
-        EndConfirmationModal();
-    }
 }

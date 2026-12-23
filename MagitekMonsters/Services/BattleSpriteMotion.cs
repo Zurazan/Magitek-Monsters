@@ -5,6 +5,13 @@ namespace MagitekMonsters.Services;
 
 public static class BattleSpriteMotion
 {
+    public static float FieldScale(string species)
+    {
+        var height = SpeciesDisplayCatalog.Get(species)?.HeightMeters ?? 0;
+        // Keep tiny Pokémon readable and cap large forms at the available space.
+        return height > 0 ? Math.Clamp(MathF.Pow(height / 2f, .4f), .38f, 1f) : 1f;
+    }
+
     public static (bool SecondPose, float Lift) Miniature(double time, string species, bool hovered)
     {
         var offset = (string.GetHashCode(species, StringComparison.Ordinal) & 31) / 20d;

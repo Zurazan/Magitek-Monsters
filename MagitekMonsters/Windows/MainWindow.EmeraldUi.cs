@@ -93,9 +93,17 @@ public sealed partial class MainWindow
         if (side >= 8) EmeraldUi.Draw("held", origin + new Vector2(area.X - side, area.Y - side), new(side));
     }
 
-    private static List<(string Id, string Label)> BattleModifiers(BattleActiveDto? active, bool allowMax)
+    private List<(string Id, string Label)>? modifierOptions;
+    private List<(string Id, string Label)> ModifierOptions()
     {
-        var options = new List<(string Id, string Label)>(3);
+        var options = modifierOptions ??= new(5);
+        options.Clear();
+        return options;
+    }
+
+    private List<(string Id, string Label)> BattleModifiers(BattleActiveDto? active, bool allowMax)
+    {
+        var options = ModifierOptions();
         if (active is null) return options;
         if (active.CanMegaEvo) options.Add(("mega", "Mega Evolve"));
         if (active.CanUltraBurst) options.Add(("ultra", "Ultra Burst"));
@@ -157,7 +165,9 @@ public sealed partial class MainWindow
             var color = active ? PokemonYellow : CompanionAccent;
             PushAccentButtonStyle(color);
             if (active) ImGui.PushStyleColor(ImGuiCol.Button, Vector4.Lerp(CompanionSurface, PokemonYellow, .32f));
-            var clicked = ImGui.Button($"##Modifier{id}", new Vector2(size, 0));
+            ImGui.PushID(id);
+            var clicked = ImGui.Button("##Modifier", new Vector2(size, 0));
+            ImGui.PopID();
             ImGui.PopStyleColor(active ? 6 : 5);
             ImGui.PopStyleVar();
 

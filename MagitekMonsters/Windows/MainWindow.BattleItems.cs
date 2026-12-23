@@ -135,7 +135,7 @@ public sealed partial class MainWindow
             var index = battleItemPage * pageSize + slot;
             if (index >= items.Count) break;
             var item = items[index];
-            var quantity = $"x{InventoryCount(item.Id):N0}";
+            var quantity = $"x{BattleItemCount(item.Id):N0}";
             var summary = wide ? BattleBag.Summary(item) : null;
             ImGui.SetCursorScreenPos(new(start.X + (wide ? 0 : slot * (itemWidth + gap)), bodyTop + (wide ? slot * (itemHeight + gap) : 0)));
             if (DrawBattleTrayCard("medicine-" + item.Id, item.Name, summary is null ? quantity : $"{quantity} / {summary}", itemWidth, itemHeight,
@@ -220,12 +220,18 @@ public sealed partial class MainWindow
         }
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip($"{selected.Name} x{InventoryCount(selected.Id):N0}\n{preview}\n{(queueChoice is null ? "Uses one item and your turn." : "Uses one Pokémon's action.")}");
+            ImGui.SetTooltip($"{selected.Name} x{BattleItemCount(selected.Id):N0}\n{preview}\n{(queueChoice is null ? "Uses one item and your turn." : "Uses one Pokémon's action.")}");
     }
 
     private void DrawConsoleCatch(BattleSnapshotDto current)
     {
-        if (trainer is { Party.Count: >= 6 } && trainer.Storage.Count >= StorageBrowser.BoxCount * StorageBrowser.BoxCapacity)
+        if (current.Rules?.BagLimit == 0)
+        {
+            DrawClippedText("Bag disabled by this challenge", ImGui.GetContentRegionAvail().X, PokemonOrange);
+            return;
+        }
+        if (!IsRogueBattle(current) && trainer is { Party.Count: >= 6 } &&
+            trainer.Storage.Count >= StorageBrowser.BoxCount * StorageBrowser.BoxCapacity)
         {
             ImGui.TextColored(PokemonOrange, "Your party and PC are full.");
             ImGui.TextWrapped("Release a boxed Pokémon to make room before throwing a ball.");
@@ -309,7 +315,7 @@ public sealed partial class MainWindow
         var buttonWidth = Math.Min(size.X * .45f, Math.Max(140 * scale, ImGui.CalcTextSize("Throw " + selected.Name).X + 20 * scale));
         var summaryWidth = Math.Max(1, size.X - buttonWidth - 28 * scale);
         ImGui.SetCursorScreenPos(new(start.X + 8 * scale, footerY + 8 * scale));
-        DrawClippedText($"{selected.Name} / x{InventoryCount(selected.Id):N0}", summaryWidth, Vector4.One);
+        DrawClippedText($"{selected.Name} / x{BattleItemCount(selected.Id):N0}", summaryWidth, Vector4.One);
         ImGui.SetCursorScreenPos(new(start.X + 8 * scale, footerY + 8 * scale + line + gap));
         DrawClippedText("Uses one ball and your turn", summaryWidth, CompanionMuted);
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Uses one owned ball and consumes your turn. Lower HP and status improve capture odds.");
@@ -326,7 +332,7 @@ public sealed partial class MainWindow
 
     private bool DrawBattleBallCard(ShopItemDto ball, BallEffectDto? effect, float width, float height, bool selected, bool wide)
     {
-        var quantity = $"x{InventoryCount(ball.Id):N0}";
+        var quantity = $"x{BattleItemCount(ball.Id):N0}";
         var odds = BallCatchOdds(effect);
         var label = odds ?? (effect is null ? "Select to inspect" : BallModifier(effect));
         string Tooltip() => $"{ball.Name} {quantity}\n{(odds is not null && effect?.Guaranteed != true ? odds + " chance this throw" : label)}\n{ball.Description}\n{effect?.Detail}";

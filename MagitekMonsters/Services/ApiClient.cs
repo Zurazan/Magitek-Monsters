@@ -160,8 +160,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
             $"&zoneName={Uri.EscapeDataString(zoneName)}",
             null, true, cancellationToken);
 
-    public Task<EncounterDto> Search(WildSearchRequest body, bool walking, CancellationToken cancellationToken) =>
-        Send<EncounterDto>(HttpMethod.Post, walking ? "/api/encounters/walk" : "/api/encounters/search", body, true, cancellationToken, changesState: !walking);
+    public Task<EncounterDto> PreviewWildEncounter(WildSearchRequest body, CancellationToken cancellationToken) =>
+        Send<EncounterDto>(HttpMethod.Post, "/api/encounters/walk", body, true, cancellationToken, changesState: false);
 
     public Task<EncounterDto> RespondToEncounter(WildOfferRequest body, CancellationToken cancellationToken) =>
         Send<EncounterDto>(HttpMethod.Post, "/api/encounters/respond", body, true, cancellationToken, changesState: !body.Ignore);
@@ -283,8 +283,20 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<LegendaryCatalogDto> GetLegendaryCatalog(CancellationToken cancellationToken = default) =>
         Send<LegendaryCatalogDto>(HttpMethod.Get, "/api/catalog/legendary-bosses", null, false, cancellationToken);
 
-    public Task<TrainerSnapshotDto> BuyLegendaryPermit(string requestId, string bossId) =>
-        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/legendary/redeem", new LegendaryPermitRequest(requestId, bossId), true, default);
+    public Task<TrainerSnapshotDto> BuyLegendaryPermit(string requestId, string bossId, string? currency = null) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/legendary/redeem", new LegendaryPermitRequest(requestId, bossId, currency), true, default);
+
+    public Task<RogueCatalogDto> GetRogueCatalog() =>
+        Send<RogueCatalogDto>(HttpMethod.Get, "/api/rogue/catalog", null, true, default);
+
+    public Task<RogueStateDto> GetRogue() =>
+        Send<RogueStateDto>(HttpMethod.Get, "/api/rogue", null, true, default);
+
+    public Task<RogueStandingsDto> GetRogueStandings(CancellationToken token) =>
+        Send<RogueStandingsDto>(HttpMethod.Get, "/api/rogue/standings", null, true, token);
+
+    public Task<RogueStateDto> ActInRogue(RogueCommandRequest request) =>
+        Send<RogueStateDto>(HttpMethod.Post, "/api/rogue/action", request, true, default);
 
     public Task<BattleSnapshotDto> StartFrontier(string bracket, string teamMode, string rentalId, IEnumerable<string> pokemonIds) =>
         Send<BattleSnapshotDto>(HttpMethod.Post, "/api/frontier/start", teamMode == "rental"
@@ -414,9 +426,21 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
     public Task<LeagueRunDto> AbandonLeague(string runId, int revision, CancellationToken cancellationToken = default) =>
         Send<LeagueRunDto>(HttpMethod.Post, "/api/league/abandon", new RunRequest(runId, revision), true, cancellationToken);
 
-    public Task<LeaderboardDto> GetLeaderboard(string category, string? seasonId, CancellationToken token) =>
-        Send<LeaderboardDto>(HttpMethod.Get, "/api/leaderboards/" + Uri.EscapeDataString(category)
-            + (seasonId is null ? "" : "?seasonId=" + Uri.EscapeDataString(seasonId)), null, true, token);
+    public async Task<LeaderboardDto> GetLeaderboard(string category, string? seasonId, CancellationToken token)
+    {
+        if (category != "rogue")
+            return await Send<LeaderboardDto>(HttpMethod.Get, "/api/leaderboards/" + Uri.EscapeDataString(category)
+                + (seasonId is null ? "" : "?seasonId=" + Uri.EscapeDataString(seasonId)), null, true, token);
+        var scores = await GetRogueStandings(token);
+        return new()
+        {
+            Category = category, SeasonId = "all-time", Seasons = [new("all-time", "All time", true)],
+            Entries = scores.Entries.Select(Row).ToList(), Mine = scores.Own is { } own ? Row(own) : null
+        };
+
+        static LeaderboardEntryDto Row(RogueScoreDto row) => new(row.Place,
+            string.IsNullOrEmpty(row.TrainerCode) ? null : row.TrainerCode, row.Bosses, row.IsOwn, null, 0, 0, 0);
+    }
 
     public Task<RankedHallDto> GetHallPreview(CancellationToken token) =>
         Send<RankedHallDto>(HttpMethod.Get, "/api/pvp/hall-of-fame?preview=true", null, true, token);
@@ -447,8 +471,8 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
 
     public void SaveSession(SessionDto session) { tokenStore.Write(session.AccessToken); rosterCache.Reset(); tradingCache.Reset(); }
 
-    public Task<TrainerSnapshotDto> RestParty(CancellationToken cancellationToken = default) =>
-        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/trainer/rest", EmptyRequest.Instance, true, cancellationToken);
+    public Task<TrainerSnapshotDto> RestParty(int? expectedPrice, CancellationToken cancellationToken = default) =>
+        Send<TrainerSnapshotDto>(HttpMethod.Post, "/api/trainer/rest", new PartyRestRequest(expectedPrice), true, cancellationToken);
 
     public void Logout() { tokenStore.Clear(); rosterCache.Reset(); tradingCache.Reset(); Catalogs.Reset(); }
 
@@ -671,7 +695,7 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         }
         catch (ApiException exception) when (exception is { StatusCode: 503, Code: "server_busy" }
             && contract?.Path is "/api/pvp/battles/{battleId}/choose" or "/api/pvp/battles/{battleId}/forfeit"
-                or "/api/battles/{battleId}/choose" or "/api/encounters/walk")
+                or "/api/battles/{battleId}/choose" or "/api/encounters/walk" or "/api/rogue/action")
         {
             throw;
         }
