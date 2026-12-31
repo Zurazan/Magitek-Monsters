@@ -100,6 +100,10 @@ public sealed partial class MainWindow
     private static string ReportName(FieldReportDto report) => report.Species is { } name
         ? SpeciesDisplayCatalog.Name(name) : $"Unknown {report.Type}-type";
 
+    private static string ReportTitle(bool rare) => rare ? "Rare Sighting" : "Mass Outbreak";
+
+    private static Vector4 ReportAccent(bool rare) => rare ? new(.81f, .69f, 1, 1) : new(1, .76f, .45f, 1);
+
     private static string ReportTime(FieldReportDto report, DateTimeOffset now)
     {
         var minutes = Math.Max(1, (int)Math.Ceiling((report.EndsAt - now).TotalMinutes));
@@ -115,18 +119,26 @@ public sealed partial class MainWindow
         var focus = trackedReport?.EndsAt > now ? trackedReport : highlightedReport;
         var scale = CompanionScale;
         var label = $"Field reports ({count})";
+        var maxLabelWidth = region.Width - 94 * scale;
+        var single = count == 1 ? fieldReports?.Reports.FirstOrDefault(report => report.EndsAt > now) : null;
+        if (plugin.Configuration.FieldReportHighlights != 3)
+        {
+            var title = single is not null ? ReportTitle(single.Rare) : "Outbreak + Sighting";
+            if (ImGui.CalcTextSize(title).X <= maxLabelWidth) label = title;
+        }
         if (focus is not null)
         {
-            var summary = $"{ReportName(focus)}  /  {focus.TerritoryName}  /  {ReportTime(focus, now)}";
-            if (ImGui.CalcTextSize(summary).X + 160 * scale <= region.Width) label = summary;
+            var summary = $"{ReportName(focus)} · {focus.TerritoryName} · {ReportTime(focus, now)} left";
+            if (ImGui.CalcTextSize(summary).X + 66 * scale <= maxLabelWidth) label = summary;
         }
         var width = ImGui.CalcTextSize(label).X + 18 * scale;
         if (region.Width < width + 76 * scale) return region;
         ImGui.SetCursorScreenPos(origin + new Vector2(region.X + region.Width - width, region.Y));
         if (DrawAccentButton(label + "###FieldReportHeader", new Vector2(width, region.Height),
             focus is null ? CompanionAccent : PokemonYellow)) ImGui.OpenPopup("FieldReportList");
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(focus is null ? "View field reports and pin a location."
-            : $"{ReportName(focus)} / {focus.TerritoryName} / {ReportTime(focus, now)} left\nView all field reports.");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip((focus ?? single) is { } report
+            ? $"{ReportTitle(report.Rare)}\n{ReportName(report)} · {report.TerritoryName} · {ReportTime(report, now)} left"
+            : "View active field reports and pin a location.");
         DrawFieldReportPopup();
         return region with { Width = region.Width - width - 10 * scale };
     }
@@ -173,7 +185,7 @@ public sealed partial class MainWindow
         var start = ImGui.GetCursorScreenPos();
         var end = start + size;
         var draw = ImGui.GetWindowDrawList();
-        var accent = rare ? new Vector4(.81f, .69f, 1, 1) : new Vector4(1, .76f, .45f, 1);
+        var accent = ReportAccent(rare);
         var here = report?.TerritoryId == territory;
         var pinned = report is not null && trackedReport == report;
         var joined = report is not null && joinedOutbreak == report;
@@ -184,12 +196,12 @@ public sealed partial class MainWindow
         var nameX = start.X + art + 19 * scale;
         var x = compact ? start.X + 10 * scale : nameX;
         var line = ImGui.GetTextLineHeight();
-        var title = rare ? "Rare Sighting" : "Mass Outbreak";
+        var title = ReportTitle(rare);
         var top = start.Y + (active ? 8 : 21) * scale;
         var nameY = top + 23 * scale;
         ImGui.PushID(rare ? "RareSighting" : "MassOutbreak");
-        draw.AddRectFilled(start, end, ImGui.GetColorU32(Vector4.Lerp(CompanionSurface, accent, active ? .085f : .018f)), 5 * scale);
-        draw.AddRect(start, end, ImGui.GetColorU32(pinned || joined ? accent : active ? accent with { W = .45f } : CompanionPanelBorder), 5 * scale);
+        draw.AddRectFilled(start, end, ImGui.GetColorU32(Vector4.Lerp(CompanionSurface, accent, active ? .14f : .018f)), 5 * scale);
+        draw.AddRect(start, end, ImGui.GetColorU32(pinned || joined ? accent : active ? accent with { W = .65f } : CompanionPanelBorder), 5 * scale);
         draw.AddRectFilled(start + new Vector2(0, 3 * scale), new(start.X + 3 * scale, end.Y - 3 * scale),
             ImGui.GetColorU32(accent with { W = active ? 1f : .46f }));
         var center = new Vector2(start.X + 10 * scale + art / 2, compact ? nameY + line / 2 : start.Y + size.Y / 2);

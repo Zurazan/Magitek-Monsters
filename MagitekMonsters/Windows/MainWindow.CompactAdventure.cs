@@ -108,6 +108,7 @@ public sealed partial class MainWindow
             DrawEncounter(encounter);
             return;
         }
+        if (adventureOffer is null && DrawCompactFieldReports(territory)) return;
         var action = new Vector2(-1, 31 * scale);
         if (territory == 0) { ImGui.TextDisabled("Enter an area to search for Pokémon."); return; }
         if (!PartyReady)
@@ -146,15 +147,35 @@ public sealed partial class MainWindow
         if (target is not null) DrawClippedText($"Tracking {SpeciesDisplayCatalog.Name(target)}", ImGui.GetContentRegionAvail().X, CompanionMuted);
         else if (tracking) ImGui.TextDisabled("Choose a target in full view.");
         else if (current.Species.Count == 0) ImGui.TextDisabled("No wild Pokémon in this area.");
-        if (LocalFieldReport(territory) is { } report)
-        {
-            ImGui.Separator();
-            DrawClippedText($"{(report.Rare ? "Rare Sighting" : "Mass Outbreak")} · {ReportName(report)}", ImGui.GetContentRegionAvail().X, PokemonYellow);
-            ImGui.TextDisabled($"{ReportTime(report, FieldNow)} left");
-            ImGui.SameLine();
-            if (DrawAccentSmallButton("View report", PokemonYellow)) { OpenFullAdventure(); return; }
-        }
         if (!ManualSearch) CheckWalking(territory, context);
+    }
+
+    private bool DrawCompactFieldReports(uint territory)
+    {
+        if (fieldReports is null) return false;
+        var now = FieldNow;
+        var size = new Vector2(-1, 27 * CompanionScale);
+        var textWidth = ImGui.GetContentRegionAvail().X - ImGui.GetStyle().FramePadding.X * 2 - 1;
+        foreach (var report in fieldReports.Reports)
+        {
+            if (report.EndsAt <= now) continue;
+            var title = ReportTitle(report.Rare);
+            var here = report.TerritoryId == territory;
+            var location = here ? "Here" : report.TerritoryName;
+            var time = ReportTime(report, now) + " left";
+            var label = $"{title} · {location} · {time}";
+            if (!here && ImGui.CalcTextSize(label).X > textWidth) label = $"{title} · {location}";
+            if (ImGui.CalcTextSize(label).X > textWidth) label = $"{title} · {time}";
+            if (ImGui.CalcTextSize(label).X > textWidth) label = title;
+            if (DrawAccentButton(label + "###" + title, size, ReportAccent(report.Rare)))
+            {
+                OpenFullAdventure();
+                return true;
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"{ReportName(report)} · {report.TerritoryName} · {time}\nOpen the Adventure board.");
+        }
+        return false;
     }
 
     private void DrawCompactEncounter(EncounterDto offer, HabitatDto current)
