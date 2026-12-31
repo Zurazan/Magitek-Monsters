@@ -37,6 +37,6 @@ The game goes up to **Gen 9**. Battles use a Pokémon Showdown-based engine, and
 - [Pokémon Showdown](https://pokemonshowdown.com/) is great for building teams and trying them out.
 - [Smogon](https://www.smogon.com/) has battle guides, banlists, and example sets.
 
-Got questions? Come ask us in Magitek Industries on Discord.
+Got questions? Come ask us in the Magitek Industries Discord.
 
-*Written by Zura and Krisp.*
+**Written by Shupurr and Krisp.**
