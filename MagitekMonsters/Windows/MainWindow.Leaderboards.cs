@@ -21,7 +21,7 @@ public sealed partial class MainWindow
         ("sanctuaries", "Sanctuaries", "Victories", "Sanctuary boss victories, including rematches. The capture battle is separate."),
         ("regional", "Regional League", "Clears", "Complete an Elite Four and Champion run in any region. Repeat clears and rematches count."),
         ("community", "Community League", "Clears", "Complete an Elite Four and Champion run from the previous season's lineup. Repeat clears count."),
-        ("rogue", "Rogue Endless", "Bosses", "Most bosses defeated in one Endless run. Equal scores share a place.")
+        ("rogue", "Rogue Endless", "Endless bosses", "Most bosses defeated after the standard run. Equal scores share a place.")
     ];
 
     private LeaderboardDto? leaderboard;

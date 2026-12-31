@@ -235,7 +235,11 @@ public sealed partial class MainWindow
         {
             ImGui.TextColored(PokemonOrange, "Your party and PC are full.");
             ImGui.TextWrapped("Release a boxed Pokémon to make room before throwing a ball.");
-            if (DrawAccentSmallButton("Open PC Storage", CompanionAccent)) mainSection = 2;
+            if (DrawAccentSmallButton("Open PC Storage", CompanionAccent))
+            {
+                if (CompactAdventureOpen) OpenFullAdventure(2);
+                else mainSection = 2;
+            }
             return;
         }
         var scale = CompanionScale; var gap = 5 * scale;

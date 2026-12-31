@@ -25,6 +25,7 @@ public sealed record RogueDraftDto(string ClassName, string[] Offers);
 public sealed record RogueMemberDto(PokemonDto Pokemon, LeagueVitalDto Vitals)
 {
     public List<RogueChoiceDto> BuildOptions { get; set; } = [];
+    public List<string> NewMoves { get; set; } = [];
 }
 public sealed record RogueTileDto(int Id, string Kind, string Name, string Biome, string Detail, string? Species = null);
 public sealed record RoguePathDto(RogueTileDto Tile, RogueTileDto[] Ahead, RogueTileDto[] Extended);
@@ -36,6 +37,7 @@ public sealed class RogueRunDto
     public string Bonus { get; set; } = "";
     public string[] Perks { get; set; } = [];
     public int Leg { get; set; }
+    public int StandardStages { get; set; } = 3;
     public int Bosses { get; set; }
     public int Coins { get; set; }
     public string Phase { get; set; } = "";
@@ -54,6 +56,7 @@ public sealed class RogueStateDto
 {
     public int Revision { get; set; }
     public int Points { get; set; }
+    public int StandardStages { get; set; } = 3;
     public List<RogueProgressDto> Progress { get; set; } = [];
     public List<RogueFeatDto> Feats { get; set; } = [];
     public List<RogueDraftDto> Drafts { get; set; } = [];

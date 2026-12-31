@@ -29,10 +29,8 @@ public sealed partial class MainWindow
             return;
         }
 
+        ObserveBattleMenu(current);
         var forced = current.Request?.ForceSwitch?.Any(value => value) == true;
-        var stamp = (current.Id, current.Turn, current.PlayerActive?.Ident);
-        battleMenu = BattleLayout.NextMenu(battleMenu, battleMenuStamp.Id != current.Id, battleMenuStamp != stamp, forced, current.Kind == "wild");
-        battleMenuStamp = stamp;
         var scale = CompanionScale;
         var available = ImGui.GetContentRegionAvail();
         var doubles = current.GameType == "doubles";
@@ -118,17 +116,26 @@ public sealed partial class MainWindow
         ImGui.PopStyleVar(4);
     }
 
-    private (string Text, Vector4 Color) ConsolePrompt(BattleSnapshotDto current)
+    private void ObserveBattleMenu(BattleSnapshotDto current)
+    {
+        var forced = current.Request?.ForceSwitch?.Any(value => value) == true;
+        var stamp = (current.Id, current.Turn, current.PlayerActive?.Ident);
+        battleMenu = BattleLayout.NextMenu(battleMenu, battleMenuStamp.Id != current.Id, battleMenuStamp != stamp, forced, current.Kind == "wild");
+        battleMenuStamp = stamp;
+    }
+
+    private (string Text, Vector4 Color) ConsolePrompt(BattleSnapshotDto current, bool compact = false)
     {
         if (BattleActionRetryNotice(current) is { } retry) return (retry, PokemonYellow);
         if (!string.IsNullOrWhiteSpace(current.Error)) return (current.Error, PokemonRed);
         if (current.Status != "active")
             return (BattleResultPresentation.Outcome(current.Status), current.Status == "won" ? PokemonGreen : PokemonOrange);
-        var text = busy ? "Resolving your action..." : MoveEffectMessage ?? BallEffectMessage ?? (current.CanUndoChoice ? "Choice submitted."
-            : current.Request is null || current.Request.Wait == true ? "Waiting for the next turn..."
-            : current.GameType == "doubles" && current.Request.ForceSwitch?.Any(value => value) == true ? "Choose who to send in."
-            : "Choose your next action.");
-        return (text, CompanionMuted);
+        if (busy) return ("Resolving your action...", CompanionMuted);
+        if (!compact && (MoveEffectMessage ?? BallEffectMessage) is { } animated) return (animated, CompanionMuted);
+        if (current.CanUndoChoice) return ("Choice submitted.", CompanionMuted);
+        if (current.Request is null || current.Request.Wait == true) return ("Waiting for the next turn...", CompanionMuted);
+        if (current.GameType == "doubles" && current.Request.ForceSwitch?.Any(value => value) == true) return ("Choose who to send in.", CompanionMuted);
+        return (compact ? CompactBattleMessage(current) : null) ?? ("Choose your next action.", CompanionMuted);
     }
 
     private void DrawBattleConsoleHeader(BattleSnapshotDto current, bool pvp, bool teamPreview = false)
@@ -138,7 +145,9 @@ public sealed partial class MainWindow
         var fieldLabel = fieldCount > 0 ? $"Field ({fieldCount})" : "Field";
         var showSheet = current.OpponentTeamSheet.Count > 0;
         var toggleLog = current.Status == "active" && !teamPreview;
+        var showCompact = !pvp && toggleLog && mainSection == 0 && CanUseCompactBattle(current);
         const string logLabel = "Log";
+        const string compactLabel = "Compact";
         const string sheetLabel = "Team sheet";
         const string perkLabel = "Class";
         var rogueRun = toggleLog && IsRogueBattle(current) ? rogueState?.Run : null;
@@ -149,6 +158,7 @@ public sealed partial class MainWindow
         var toolsWidth = ImGui.CalcTextSize(fieldLabel).X + padding;
         if (showSheet) toolsWidth += ImGui.CalcTextSize(sheetLabel).X + padding;
         if (toggleLog) toolsWidth += ImGui.CalcTextSize(logLabel).X + padding;
+        if (showCompact) toolsWidth += ImGui.CalcTextSize(compactLabel).X + padding;
         if (perks is { Count: > 0 }) toolsWidth += ImGui.CalcTextSize(perkLabel).X + padding;
         var state = teamPreview ? "Team preview" : current.Turn == 0 && current.Status != "active" ? "Match ended" : $"Turn {current.Turn}";
         var urgent = false;
@@ -170,6 +180,11 @@ public sealed partial class MainWindow
         {
             ImGui.SameLine();
             if (DrawAccentSmallButton(logLabel, battleLogOpen ? CompanionAccent : CompanionMuted)) battleLogOpen = !battleLogOpen;
+        }
+        if (showCompact)
+        {
+            ImGui.SameLine();
+            if (DrawAccentSmallButton(compactLabel, CompanionAccent)) OpenCompactAdventure();
         }
         if (perks is { Count: > 0 })
         {
@@ -253,7 +268,7 @@ public sealed partial class MainWindow
         if (exit) DrawConsoleExit(current, pvp);
     }
 
-    private void DrawConsoleActionContent(BattleSnapshotDto current, bool pvp)
+    private void DrawConsoleActionContent(BattleSnapshotDto current, bool pvp, bool compact = false)
     {
         var blocked = busy || BattleActionRetryNotice(current) is not null;
         if (!pvp && (current.EngineIncompatible || current.OpponentRetired))
@@ -301,7 +316,8 @@ public sealed partial class MainWindow
             var active = request?.Active?.FirstOrDefault();
             var canSwitch = party.Any(p => BattleLayout.CanSwitch(p, false, active?.Trapped == true, false));
             var canUseBag = current.Rules?.BagLimit is not int limit || current.BagActionsUsed < limit;
-            battleMenu = DrawCommandHome(current, pvp, 0, party, canSwitch, canUseBag, ImGui.GetContentRegionAvail().Y);
+            if (compact) DrawCompactBattleCommands(canSwitch, canUseBag);
+            else battleMenu = DrawCommandHome(current, pvp, 0, party, canSwitch, canUseBag, ImGui.GetContentRegionAvail().Y);
         }
         else
         {
@@ -311,9 +327,18 @@ public sealed partial class MainWindow
                 return;
             }
             if (battleMenu == BattleMenu.Switch) DrawConsoleSwitches(current, pvp, party, forced);
-            else if (battleMenu == BattleMenu.Bag) DrawConsoleMedicine(current, party);
-            else if (battleMenu == BattleMenu.Catch) DrawConsoleCatch(current);
-            else DrawConsoleMoves(current, pvp);
+            else if (battleMenu is BattleMenu.Bag or BattleMenu.Catch)
+            {
+                if (compact)
+                {
+                    var height = Math.Max(232 * CompanionScale, 8 * ImGui.GetFrameHeightWithSpacing() + 55 * CompanionScale);
+                    ImGui.BeginChild("CompactBattleItems", new Vector2(0, height), false, FixedBattlePanel);
+                }
+                if (battleMenu == BattleMenu.Bag) DrawConsoleMedicine(current, party);
+                else DrawConsoleCatch(current);
+                if (compact) ImGui.EndChild();
+            }
+            else DrawConsoleMoves(current, pvp, compact);
         }
         ImGui.EndDisabled();
     }
@@ -343,10 +368,11 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private void DrawConsoleMoves(BattleSnapshotDto current, bool pvp)
+    private void DrawConsoleMoves(BattleSnapshotDto current, bool pvp, bool compact)
     {
         var active = current.Request?.Active?.FirstOrDefault();
-        var cardHeight = Math.Clamp((ImGui.GetContentRegionAvail().Y - 8 * CompanionScale) / 2, 35 * CompanionScale, 78 * CompanionScale);
+        var cardHeight = compact ? Math.Max(43 * CompanionScale, 2 * ImGui.GetTextLineHeight() + 10 * CompanionScale)
+            : Math.Clamp((ImGui.GetContentRegionAvail().Y - 8 * CompanionScale) / 2, 35 * CompanionScale, 78 * CompanionScale);
         if (active is null || !ImGui.BeginTable("ConsoleMoves", 2, ImGuiTableFlags.SizingStretchSame)) return;
         for (var index = 0; index < active.Moves.Count; index++)
         {

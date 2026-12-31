@@ -23,6 +23,7 @@ public sealed partial class MainWindow
     private string rogueStarter = "", rogueLessonMove = "", rogueLessonMember = "";
     private bool rogueOpenParty;
     private bool rogueRequested, rogueOpened, rogueResults, rogueBagOpen;
+    private (int Revision, string ClassName)? rogueDraftAttempt;
     private DateTimeOffset? rogueRecoveryAt;
     private bool RogueRunActive => rogueState?.Run is not null || trainer?.RogueRunActive == true;
 
@@ -34,6 +35,7 @@ public sealed partial class MainWindow
         rogueStarter = rogueLessonMove = rogueLessonMember = "";
         ResetRoguePartyMenu();
         rogueOpenParty = false;
+        rogueDraftAttempt = null;
         rogueRecoveryAt = null;
         rogueRouteId = 0;
         rogueMapPaths = null;
@@ -69,8 +71,6 @@ public sealed partial class MainWindow
         var state = await InSession(plugin.Api.GetRogue());
         ApplyRogue(state);
         if (RogueEscaped(state)) await RogueAction("battle-continue");
-        if (rogueState is { Run: null, Drafts.Count: 0 } && mainSection == RogueSection)
-            await RogueAction("draft", rogueCatalog.Classes[rogueClass].Name);
     }
 
     private static bool RogueEscaped(RogueStateDto state) =>
@@ -107,6 +107,7 @@ public sealed partial class MainWindow
             if (escaped) ApplyRogue(await InSession(plugin.Api.ActInRogue(new("battle-continue", next.Revision))));
             if (escaped || action == "battle-continue" && RogueEscaped(state)) SetStatus("Escaped safely!");
             if (action == "begin") { rogueOpened = true; rogueStarter = ""; }
+            if (action == "draft") SetStatus("Starter choices ready.", quiet: true);
         }
         catch (ApiException exception) when (exception.Code == "rogue_stale")
         {
@@ -236,9 +237,9 @@ public sealed partial class MainWindow
 
     private void DrawRogueSetup(RogueCatalogDto catalog, RogueStateDto state)
     {
-        DrawRogueBanner("New Rogue run", "Three stages · Endless after the third boss", state.Points);
-        var current = catalog.Classes[rogueClass];
+        DrawRogueBanner("New Rogue run", $"{state.StandardStages} stages · Endless after the final boss", state.Points);
         DrawRogueClassGrid(catalog, state, false);
+        var current = catalog.Classes[rogueClass];
         var draft = state.Drafts.FirstOrDefault(value => value.ClassName == current.Name);
         var progress = RogueProgress(state, current.Name);
         if (ImGui.BeginTable("RogueLoadout", ImGui.GetContentRegionAvail().X >= 440 * CompanionScale ? 2 : 1,
@@ -270,7 +271,14 @@ public sealed partial class MainWindow
         ImGui.TextColored(CompanionAccent, progress.Level == 10 ? "CHOOSE A STARTER / SHINY" : "CHOOSE A STARTER");
         if (draft is null)
         {
-            if (DrawAccentButton("Draft starters", Vector2.Zero, CompanionAccent)) RunRogue("draft", current.Name);
+            var attempt = (state.Revision, current.Name);
+            if (!busy && progress.Unlocked &&
+                (rogueDraftAttempt != attempt || DrawAccentButton("Retry starter choices", Vector2.Zero, CompanionAccent)))
+            {
+                rogueDraftAttempt = attempt;
+                Run(() => RogueAction("draft", current.Name), "Loading starter choices...");
+            }
+            if (busy) ImGui.TextDisabled("Loading starter choices...");
         }
         else if (ImGui.BeginTable("RogueStarterDraft", 3, ImGuiTableFlags.SizingStretchSame))
         {
@@ -314,7 +322,6 @@ public sealed partial class MainWindow
                 {
                     rogueClass = i;
                     rogueStarter = "";
-                    if (!state.Drafts.Any(draft => draft.ClassName == job.Name)) RunRogue("draft", job.Name);
                 }
             }
             ImGui.PopID();

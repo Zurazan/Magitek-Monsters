@@ -144,7 +144,7 @@ public sealed partial class MainWindow
                         [("BP Exchange", () => OpenFrontier(exchange: true))]);
                     break;
                 case WalletCurrency.RoguePoints:
-                    DrawWalletWays("Clear the first three Rogue bosses. Earn more by continuing into Endless.",
+                    DrawWalletWays("Earn Rogue Points from Stage 3 onward. Keep going into Endless for more.",
                         "Permanently unlock Legendary Sanctuary permits.", [("Rogue", OpenRogue)], [("Sanctuaries", () => mainSection = 9)]);
                     break;
                 case WalletCurrency.RankTokens:

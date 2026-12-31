@@ -439,7 +439,7 @@ public sealed class ApiClient : IDisposable, IConnectionRecoveryApi
         };
 
         static LeaderboardEntryDto Row(RogueScoreDto row) => new(row.Place,
-            string.IsNullOrEmpty(row.TrainerCode) ? null : row.TrainerCode, row.Bosses, row.IsOwn, null, 0, 0, 0);
+            string.IsNullOrEmpty(row.TrainerCode) ? null : row.TrainerCode, row.Bosses - 3, row.IsOwn, null, 0, 0, 0);
     }
 
     public Task<RankedHallDto> GetHallPreview(CancellationToken token) =>

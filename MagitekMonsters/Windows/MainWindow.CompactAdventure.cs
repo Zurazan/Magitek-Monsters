@@ -27,6 +27,7 @@ public sealed partial class MainWindow
     private void OpenCompactAdventure()
     {
         if (compactAdventureWindow is null) return;
+        resumeCompactAdventure = false;
         IsOpen = false;
         compactAdventureWindow.IsOpen = true;
         compactAdventureWindow.BringToFront();
@@ -48,11 +49,27 @@ public sealed partial class MainWindow
         if (!CompactAdventureOpen) return;
         if (IsOpen) { compactAdventureWindow.IsOpen = false; return; }
         if (plugin.Api.Update.Required || trainer is not { StarterChosen: true }) { OpenFullAdventure(); return; }
-        if (battle is { Kind: "wild" } || trainer.ActiveEncounter is { Status: "active" })
+        if (battle is { Kind: "wild" } current ? !CanUseCompactBattle(current)
+            : trainer.ActiveEncounter is { Status: "active" } encounter && !CanResumeCompactEncounter(encounter))
         {
             OpenFullAdventure();
             resumeCompactAdventure = true;
         }
+    }
+
+    private static bool CanResumeCompactEncounter(EncounterDto encounter) =>
+        encounter.TerritoryId > 0 && !IsEventEncounter(encounter)
+        && !encounter.HabitatId.StartsWith("legendary-", StringComparison.Ordinal);
+
+    private bool CanUseCompactBattle(BattleSnapshotDto current) =>
+        current is { Kind: "wild", GameType: not "doubles" } && BattleResultDestination(current).Section is null;
+
+    private void ExpandCompactAdventure()
+    {
+        var returnToCompact = battle is { } current && CanUseCompactBattle(current)
+            || trainer?.ActiveEncounter is { Status: "active" } encounter && CanResumeCompactEncounter(encounter);
+        OpenFullAdventure();
+        resumeCompactAdventure = returnToCompact;
     }
 
     private void ResumeCompactAdventure()
@@ -68,20 +85,28 @@ public sealed partial class MainWindow
         if (trainer is null) return;
         var scale = CompanionScale;
         var territory = adventureTerritory;
-        var context = territory != 0 ? CurrentTerritoryContext(territory) : default;
         var current = loadedTerritory == territory && territory != 0 ? habitat : null;
         var gap = ImGui.GetStyle().ItemSpacing.X;
         var fullWidth = PartyButtonWidth("Full view") + 6 * scale;
-        DrawClippedText(current?.Name ?? (territory == 0 ? "Adventure" : context.LocalizedName),
+        var compactBattle = battle is { } active && CanUseCompactBattle(active) ? active : null;
+        var title = compactBattle is null ? current?.Name ?? (territory == 0 ? "Adventure" : CurrentTerritoryContext(territory).LocalizedName)
+            : compactBattle.Status == "active" ? $"Wild encounter · Turn {compactBattle.Turn}" : "Battle results";
+        DrawClippedText(title,
             ImGui.GetContentRegionAvail().X - fullWidth - gap, CompanionAccent);
         ImGui.SameLine();
-        if (DrawAccentButton("Full view", new Vector2(fullWidth, 25 * scale), CompanionMuted)) { OpenFullAdventure(); return; }
+        if (DrawAccentButton("Full view", new Vector2(fullWidth, 25 * scale), CompanionMuted)) { ExpandCompactAdventure(); return; }
 
         if (statusIsError)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, PokemonRed);
             ImGui.TextWrapped(status);
             ImGui.PopStyleColor();
+        }
+        if (compactBattle is not null) { DrawCompactBattle(compactBattle); return; }
+        if (trainer.ActiveEncounter is { Status: "active" } encounter && CanResumeCompactEncounter(encounter))
+        {
+            DrawEncounter(encounter);
+            return;
         }
         var action = new Vector2(-1, 31 * scale);
         if (territory == 0) { ImGui.TextDisabled("Enter an area to search for Pokémon."); return; }
@@ -92,6 +117,7 @@ public sealed partial class MainWindow
             if (DrawAccentButton(empty ? "Open PC Storage" : "Pokémon Center", action, CenterAccent)) OpenFullAdventure(empty ? 2 : 1);
             return;
         }
+        var context = CurrentTerritoryContext(territory);
         if (current is null)
         {
             ImGui.BeginDisabled(busy || evolutionHabitatBusy);

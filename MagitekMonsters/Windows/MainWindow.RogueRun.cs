@@ -36,7 +36,7 @@ public sealed partial class MainWindow
 
     private void DrawRogueRun(RogueStateDto state, RogueRunDto run)
     {
-        var mode = run.Leg >= 4 ? $"Endless · Stage {run.Leg}" : $"Stage {run.Leg}/3";
+        var mode = run.Leg > run.StandardStages ? $"Endless · Stage {run.Leg}" : $"Stage {run.Leg}/{run.StandardStages}";
         DrawRogueBanner($"{mode} / {run.ClassName}", $"{run.Bosses} bosses · {run.Coins:N0} run coins", state.Points);
         if (!rogueOpened)
         {
@@ -167,7 +167,7 @@ public sealed partial class MainWindow
                 pending.Pokemon.Appearance, false, -1, pending.Pokemon.Shiny, interactive: false);
         var lead = run.Party.FirstOrDefault();
         if ((run.Phase == "lesson-recovery" || run.Phase == "tile" && run.Tile?.Kind == "camp") && lead?.Vitals.Hp == 0)
-            ImGui.TextWrapped("Your lead has fainted. Use a Revive from the Bag or make a conscious Pokémon your lead.");
+            ImGui.TextWrapped("Your lead has fainted. Use a Revive from the Bag to bring it back.");
         foreach (var choice in run.Choices)
         {
             if ((choice is { Action: "recover", Value: "lead" } || choice.Action == "camp-wager") &&
@@ -284,10 +284,39 @@ public sealed partial class MainWindow
         ImGui.TextWrapped(current.OpponentName);
         if (rogueState?.Run is { } run)
         {
-            foreach (var party in run.Party)
-                ImGui.TextWrapped($"{party.Pokemon.DisplaySpecies} · Lv. {party.Pokemon.Level} · {party.Vitals.Hp}/{party.Vitals.MaxHp} HP");
-            if (DrawAccentButton("Continue", new Vector2(-1, 36 * scale), CompanionAccent))
+            RogueMemberDto? review = null;
+            var continueHeight = 36 * scale;
+            var partyHeight = Math.Max(1, ImGui.GetContentRegionAvail().Y - continueHeight - ImGui.GetStyle().ItemSpacing.Y);
+            if (ImGui.BeginChild("RogueBattleParty", new Vector2(0, partyHeight), false))
+            {
+                foreach (var party in run.Party)
+                {
+                    var progress = current.Result?.Party.Find(entry => entry.PokemonId == party.Pokemon.Id);
+                    var level = progress is not null ? BattleResultPresentation.Level(progress, frontier: false) : $"Lv. {party.Pokemon.Level}";
+                    var xp = progress is null ? "" : $" · +{BattleResultPresentation.ExperienceGained(progress):N0} XP";
+                    ImGui.TextWrapped($"{party.Pokemon.DisplaySpecies} · {level} · {party.Vitals.Hp}/{party.Vitals.MaxHp} HP{xp}");
+                    if (progress?.LearnedMoves is { Count: > 0 } learned)
+                        ImGui.TextWrapped($"Learned {string.Join(", ", learned)}.");
+                    if (party.NewMoves.Count > 0) ImGui.TextWrapped($"Moves available · {string.Join(", ", party.NewMoves)}");
+                    var hasEvolution = party.BuildOptions.Any(choice => choice.Action == "evolve");
+                    if (hasEvolution) ImGui.TextWrapped($"Evolution ready · {string.Join(", ", party.BuildOptions.Where(choice => choice.Action == "evolve").Select(choice => choice.Value))}");
+                    if ((party.NewMoves.Count > 0 || hasEvolution) &&
+                        DrawAccentButton($"Review {PartyPokemonName(party.Pokemon)}##RogueReview{party.Pokemon.Id}", Vector2.Zero, CompanionAccent))
+                        review = party;
+                }
+            }
+            ImGui.EndChild();
+            if (review is not null)
+            {
+                rogueMemberId = review.Pokemon.Id;
+                rogueChoosingHeldItemFor = null;
+                rogueLessonMember = "";
+                rogueBagOpen = false;
+                ImGui.OpenPopup("Rogue party and Bag");
+            }
+            if (DrawAccentButton("Continue", new Vector2(-1, continueHeight), CompanionAccent))
                 RunRogue("battle-continue");
+            DrawRoguePartyPopup(run);
         }
     }
 
