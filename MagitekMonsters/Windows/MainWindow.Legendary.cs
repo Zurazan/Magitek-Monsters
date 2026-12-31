@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     private LegendaryBossDto? pendingLegendaryPermit;
     private readonly ConcurrentDictionary<string, string> legendaryRequests = new();
     private static string SanctuarySpecies(string species) => SpeciesDisplayCatalog.Name(species);
+    private static string SanctuaryPermitPrices(int price) => $"{price:N0} RT or {RogueEconomy.PermitPrice(price):N0} RP";
 
     private void ResetSanctuaries()
     {
@@ -70,7 +71,7 @@ public sealed partial class MainWindow
         var title = sanctuaryPreparation ? "Prepare challenge" : "Sanctuaries";
         var permits = $"{entries.Count(entry => !entry.Boss.Final && entry.Owned)} permits";
         var cleared = $"{entries.Count(entry => entry.Cleared)} / {entries.Count} defeated";
-        var balance = $"{trainer!.PvpProfile.RankTokens?.Balance ?? 0:N0} RT";
+        var balance = $"{trainer!.PvpProfile.RankTokens?.Balance ?? 0:N0} RT · {trainer.RoguePoints:N0} RP";
         var spacing = 15 * scale;
         var end = ImGui.GetCursorPosX() + width;
         var controls = ImGui.CalcTextSize(balance).X + ImGui.CalcTextSize(permits).X + ImGui.CalcTextSize(cleared).X
@@ -86,7 +87,7 @@ public sealed partial class MainWindow
         }
         Metric(permits, false);
         Metric(cleared, true);
-        ImGui.TextColored(PokemonYellow, balance);
+        DrawGoalText(balance, PokemonYellow);
         if (mew is not null)
         {
             if (ImGui.GetItemRectMax().X + 68 * scale + spacing <= ImGui.GetWindowPos().X + end + 1)
@@ -205,17 +206,15 @@ public sealed partial class MainWindow
     {
         var scale = CompanionScale;
         var boss = entry.Boss;
-        var balance = trainer!.PvpProfile.RankTokens?.Balance ?? 0;
         var locked = !entry.Owned && !boss.Final;
-        var reason = locked ? balance < boss.Price ? $"You need {boss.Price - balance:N0} more RT." : null
-            : SanctuaryChallengeRestriction(entry);
+        var reason = locked ? null : SanctuaryChallengeRestriction(entry);
         var status = entry.Cleared ? entry.Caught ? "Defeated · Caught" : "Defeated · Not caught" : "Not yet defeated";
-        var label = locked ? $"Unlock permit · {boss.Price:N0} RT" : "Prepare challenge  >";
+        var label = locked ? "Unlock permit" : "Prepare challenge  >";
         var width = ImGui.GetContentRegionAvail().X;
         var button = Math.Min(width, Math.Max(182 * scale, ImGui.CalcTextSize(label).X + 24 * scale));
         var x = ImGui.GetCursorPosX() + width - button;
         ImGui.Separator();
-        var note = reason ?? status;
+        var note = reason ?? (locked ? "Permanent permit" : status);
         ImGui.AlignTextToFramePadding();
         DrawGoalText(note, reason is null ? CompanionMuted : PokemonOrange);
         if (width > ImGui.CalcTextSize(note).X + button + ImGui.GetStyle().ItemSpacing.X)
@@ -241,25 +240,26 @@ public sealed partial class MainWindow
             var balance = trainer?.PvpProfile.RankTokens?.Balance ?? 0;
             var owned = trainer?.Legendary.Permits.Contains(boss.Id) == true;
             var name = SanctuaryCatalog.Name(boss);
-            var rogue = trainer?.RoguePoints ?? 0;
-            var price = RogueEconomy.PermitPrice(boss.Price);
             ImGui.TextWrapped($"Unlock the Sanctuary for {name}. Each capture attempt requires a new victory.");
-            ImGui.TextColored(PokemonYellow, $"{balance:N0} RT available");
-            ImGui.SameLine();
-            ImGui.TextColored(CompanionAccent, $"{rogue:N0} RP available");
             var blocked = busy || owned || boss.Final || trainer is null;
-            ImGui.BeginDisabled(blocked || balance < boss.Price);
-            if (DrawAccentButton($"Pay {boss.Price:N0} RT", Vector2.Zero, PokemonYellow)) BuyPermit("rt");
-            ImGui.EndDisabled();
-            ImGui.SameLine();
-            ImGui.BeginDisabled(blocked || rogue < price);
-            if (DrawAccentButton($"Pay {price:N0} RP", Vector2.Zero, CompanionAccent)) BuyPermit("rp");
-            ImGui.EndDisabled();
-            ImGui.SameLine();
+            DrawPayment("Rank Tokens", "rt", balance, boss.Price, PokemonYellow);
+            DrawPayment("Rogue Points", "rp", trainer?.RoguePoints ?? 0, RogueEconomy.PermitPrice(boss.Price),
+                WalletAccent(WalletCurrency.RoguePoints));
+            ImGui.Spacing();
             if (DrawAccentButton("Cancel", Vector2.Zero, CompanionMuted))
             {
                 pendingLegendaryPermit = null;
                 ImGui.CloseCurrentPopup();
+            }
+
+            void DrawPayment(string name, string currency, long available, int price, Vector4 accent)
+            {
+                var abbreviation = currency.ToUpperInvariant();
+                DrawGoalText($"{name} · {available:N0} {abbreviation} available", accent);
+                ImGui.BeginDisabled(blocked || available < price);
+                if (DrawAccentButton($"Pay {price:N0} {abbreviation}", new Vector2(-1, 34 * CompanionScale), accent))
+                    BuyPermit(currency);
+                ImGui.EndDisabled();
             }
 
             void BuyPermit(string currency)

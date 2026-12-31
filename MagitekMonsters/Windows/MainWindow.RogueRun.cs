@@ -127,6 +127,7 @@ public sealed partial class MainWindow
         var width = ImGui.GetContentRegionAvail().X;
         var columns = width >= 485 * scale ? Math.Min(run.Paths.Count, 3) : Math.Min(run.Paths.Count, 2);
         ImGui.TextColored(CompanionAccent, run.Tile is null ? "TRAILHEAD" : "CHOOSE A PATH");
+        DrawRogueCaptainTypes(run.BossTypes);
         var layout = GetRogueMapLayout(run.Paths, run.Tile?.Biome ?? "forest", run.Tile?.Id ?? 0, index);
         DrawRogueMap(layout, run.Paths, selected.Tile.Id);
         if (ImGui.BeginTable("RoguePaths", columns, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoPadOuterX))
@@ -166,7 +167,8 @@ public sealed partial class MainWindow
             DrawCompanionCard(pending.Pokemon.DisplaySpecies, $"Lv. {pending.Pokemon.Level} · Choose who to keep",
                 pending.Pokemon.Appearance, false, -1, pending.Pokemon.Shiny, interactive: false);
         var lead = run.Party.FirstOrDefault();
-        if ((run.Phase == "lesson-recovery" || run.Phase == "tile" && run.Tile?.Kind == "camp") && lead?.Vitals.Hp == 0)
+        if (lead?.Vitals.Hp == 0 && (run.Phase == "lesson-recovery" || run.Phase == "tile" && run.Tile?.Kind == "camp")
+            && !run.Choices.Any(choice => choice.Action == "revive" && choice.Value == lead.Pokemon.Id))
             ImGui.TextWrapped("Your lead has fainted. Use a Revive from the Bag to bring it back.");
         foreach (var choice in run.Choices)
         {
@@ -251,6 +253,18 @@ public sealed partial class MainWindow
         EndConfirmationModal();
     }
 
+    private void DrawRogueCaptainTypes(string[][] team)
+    {
+        if (team.Length != 2 || !ImGui.BeginTable("RogueCaptainTypes", 2, ImGuiTableFlags.SizingStretchSame)) return;
+        ImGui.TableNextColumn();
+        ImGui.TextColored(CompanionMuted, "Captain lead");
+        DrawTypeBadges(team[0]);
+        ImGui.TableNextColumn();
+        ImGui.TextColored(CompanionMuted, "Captain ace");
+        DrawTypeBadges(team[1]);
+        ImGui.EndTable();
+    }
+
     private void DrawRogueRunPopups(RogueRunDto run)
     {
         if (BeginConfirmationModal("Rogue boss"))
@@ -259,6 +273,7 @@ public sealed partial class MainWindow
             {
                 DrawCompanionCard(boss.Name, boss.Detail, boss.Species, false, -1, interactive: false);
                 if (boss.Species is not null) ImGui.TextWrapped("Ace · " + boss.Species);
+                DrawRogueCaptainTypes(run.BossTypes);
             }
             DrawConfirmationActions(null, CompanionAccent, cancelLabel: "Close");
             EndConfirmationModal();

@@ -97,19 +97,20 @@ public sealed partial class MainWindow
         else DrawPokemonIconAt(boss.Species, false, min + new Vector2(7, 7) * scale, new Vector2(46 * scale));
         var origin = min + new Vector2(61, 0) * scale;
         var width = max.X - origin.X - 9 * scale;
-        var status = boss.Final ? entry.Owned ? "Final · Unlocked" : "Final · Locked"
-            : !entry.Owned ? "Permit needed" : entry.Cleared ? "Defeated" : "Permit owned";
         var line = ImGui.GetTextLineHeight();
         var text = origin + new Vector2(0, 30 * scale - line - 3 * scale);
         RaidText(text, width, entry.Name, selected ? CompanionAccent : Vector4.One);
         var bottom = origin + new Vector2(0, 33 * scale);
-        var price = !entry.Owned && !boss.Final ? $"{boss.Price:N0} RT" : "";
-        var right = bottom + new Vector2(width, 0);
-        var badge = price.Length > 0 ? ImGui.CalcTextSize(price).X : 24 * scale;
-        RaidText(bottom, width - badge - 4 * scale, entry.Caught && entry.Cleared ? "Caught" : status, CompanionMuted);
-        if (price.Length > 0) DrawGoalRightText(right, price, PokemonYellow);
-        else if (entry.Owned && (entry.Cleared || !boss.Final))
-            DrawSanctuaryMark(right + new Vector2(-badge / 2, line / 2), entry.Cleared, entry.Caught);
+        if (!entry.Owned && !boss.Final)
+            RaidText(bottom, width, SanctuaryPermitPrices(boss.Price), PokemonYellow);
+        else
+        {
+            var status = boss.Final ? entry.Owned ? "Final · Unlocked" : "Final · Locked"
+                : entry.Cleared ? entry.Caught ? "Caught" : "Defeated" : "Permit owned";
+            RaidText(bottom, width - 28 * scale, status, CompanionMuted);
+            if (entry.Owned && (entry.Cleared || !boss.Final))
+                DrawSanctuaryMark(bottom + new Vector2(width - 12 * scale, line / 2), entry.Cleared, entry.Caught);
+        }
         return clicked;
     }
 
@@ -149,7 +150,7 @@ public sealed partial class MainWindow
         var boss = entry.Boss;
         DrawSanctuaryScene(entry);
         ImGui.Spacing();
-        var permit = boss.Final ? "Final Sanctuary" : entry.Owned ? "Permit owned" : $"{boss.Price:N0} RT · Permanent permit";
+        var permit = boss.Final ? "Final Sanctuary" : entry.Owned ? "Permit owned" : SanctuaryPermitPrices(boss.Price);
         var line = ImGui.GetTextLineHeight();
         var nameWidth = ImGui.CalcTextSize(entry.Name).X * 1.24f;
         var width = ImGui.GetContentRegionAvail().X;

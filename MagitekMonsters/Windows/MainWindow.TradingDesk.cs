@@ -97,18 +97,19 @@ public sealed partial class MainWindow
         if (DateTimeOffset.TryParse(active.ExpiresAt, out var expiry))
             partnerCode += (partnerCode.Length > 0 ? " / " : "") + $"Expires {expiry.ToLocalTime():t}";
         if (partnerCode.Length > 0) TradeText(partnerCode, CompanionMuted);
+        ImGui.BeginDisabled(busy);
+        if (DrawAccentButton("Cancel trade", new Vector2(-1, 32 * scale), PokemonRed))
+        {
+            tradeCancellationId = active.Id;
+            requestTradeCancellation = true;
+        }
+        ImGui.EndDisabled();
         DrawTradePair(active.YourPokemon, active.TheirPokemon);
         if (ImGui.TreeNode("Inspect stats & moves"))
         { DrawTradeInspectionPair(active.YourPokemon, active.TheirPokemon); ImGui.TreePop(); }
         TradeText(active.YouConfirmed ? "You confirmed" : "Your confirmation needed", active.YouConfirmed ? PokemonGreen : CompanionMuted);
         TradeText(active.TheyConfirmed ? "Your partner confirmed" : "Waiting for your partner", active.TheyConfirmed ? PokemonGreen : CompanionMuted);
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         DrawTradingChoice(false);
-        SameLineIfFits("Cancel trade", right);
-        ImGui.BeginDisabled(busy);
-        if (DrawAccentSmallButton("Cancel trade", PokemonRed))
-        { tradeCancellationId = active.Id; requestTradeCancellation = true; }
-        ImGui.EndDisabled();
         var overLimit = trading.ReceiveLevelLimit is > 0 && active.TheirPokemon?.Level > trading.ReceiveLevelLimit;
         if (overLimit) TradeText("Your partner's offer exceeds your receiving level limit.", PokemonOrange);
         ImGui.BeginDisabled(busy || CollectionLocked || trading.ReceiveLevelLimit == 0 || overLimit

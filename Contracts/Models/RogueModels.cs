@@ -43,6 +43,7 @@ public sealed class RogueRunDto
     public string Phase { get; set; } = "";
     public RogueTileDto? Tile { get; set; }
     public RogueTileDto? Boss { get; set; }
+    public string[][] BossTypes { get; set; } = [];
     public List<RoguePathDto> Paths { get; set; } = [];
     public List<RogueMemberDto> Party { get; set; } = [];
     public RogueMemberDto? Pending { get; set; }

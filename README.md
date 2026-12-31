@@ -40,3 +40,9 @@ The game goes up to **Gen 9**. Battles use a Pokémon Showdown-based engine, and
 Got questions? Come ask us in the Magitek Industries [Discord](https://discord.gg/aQPcTjzrYr).
 
 **Written by Shupurr and Krisp.**
+
+## License
+
+The Magitek Monsters client code is licensed under [GNU AGPLv3](LICENSE) (AGPL-3.0-only).
+
+Copyright © 2026 Magitek Monsters contributors.
