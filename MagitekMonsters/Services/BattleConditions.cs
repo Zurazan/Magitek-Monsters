@@ -4,6 +4,12 @@ using System.Linq;
 
 namespace MagitekMonsters.Services;
 
+[Flags]
+internal enum BattleScreens
+{
+    None = 0, Reflect = 1, LightScreen = 2, AuroraVeil = 4,
+}
+
 // Track only information revealed in the player's battle log.
 public sealed class BattleConditions
 {
@@ -25,6 +31,16 @@ public sealed class BattleConditions
     public string[] Player { get; private set; } = [];
     public string[] Opponent { get; private set; } = [];
     public int Count => Field.Length + Player.Length + Opponent.Length;
+
+    internal BattleScreens Screens(bool ours)
+    {
+        var side = ours ? 1 : 2;
+        var screens = BattleScreens.None;
+        if (effects.ContainsKey((side, "Reflect"))) screens |= BattleScreens.Reflect;
+        if (effects.ContainsKey((side, "Light Screen"))) screens |= BattleScreens.LightScreen;
+        if (effects.ContainsKey((side, "Aurora Veil"))) screens |= BattleScreens.AuroraVeil;
+        return screens;
+    }
 
     public void Read(IReadOnlyList<string> log, int start = 0)
     {

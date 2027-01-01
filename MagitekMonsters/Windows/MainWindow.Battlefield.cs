@@ -45,14 +45,14 @@ public sealed partial class MainWindow
         draw.PushClipRect(origin, origin + size, true);
         if (!compact && Plugin.TextureProvider?.GetFromManifestResource(typeof(MainWindow).Assembly, backdrop.Resource)?.GetWrapOrDefault() is { } texture)
         {
+            const int width = 512, scene = 210, platform = 32, row = scene + 2;
+            var depth = Math.Min(height, size.X * .60f) * platform / scene;
+            if (horizontal) depth = Math.Min(depth, (middle + 3 * scale) * .34f);
             if (backdrop.Sanctuary >= 0)
                 DrawSanctuaryBackground(texture, backdrop.Sanctuary, origin, size);
             else
             {
-                const int width = 512, scene = 210, platform = 32, row = scene + 2;
                 DrawSpriteRegion(texture, new(0, 0, width, scene), origin, size, uint.MaxValue, false);
-                var depth = Math.Min(height, size.X * .60f) * platform / scene;
-                if (horizontal) depth = Math.Min(depth, (middle + 3 * scale) * .34f);
                 if (backdrop.Split)
                 {
                     // The two halves of the footer are independently positioned platforms.
@@ -70,6 +70,8 @@ public sealed partial class MainWindow
                     new(origin.X, playerEdge - depth), new(size.X, depth), uint.MaxValue, false);
             }
             DrawBattleEnvironment(origin, size);
+            var screenTop = origin.Y + (horizontal ? pad + foeStack + 2 * scale : pad);
+            DrawBattlePlatformEffects(current.Hazards, origin.X, size, playerEdge, foeEdge, depth, screenTop, doubles);
         }
         else draw.AddRectFilled(origin, origin + size, ImGui.GetColorU32(CommandNavy));
         BeginMoveEffectField();

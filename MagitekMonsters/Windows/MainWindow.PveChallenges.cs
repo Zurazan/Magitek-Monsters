@@ -90,8 +90,7 @@ public sealed partial class MainWindow
         ImGui.TextWrapped(opponent.Description);
         if (opponent.GameType == "doubles") ImGui.TextColored(CompanionAccent, "DOUBLE BATTLE / First two healthy Pokémon lead");
         ImGui.TextColored(CompanionMuted, $"Lv. {opponent.RecommendedLevel} / Difficulty {opponent.Difficulty}/5 / IVs {opponent.DefaultIvs}/31");
-        var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
-        ImGui.TextColored(ExpBarBlue, $"¥ {opponent.RewardCurrency:N0} / Up to {opponent.RewardExperience * multiplier:N0} EXP{(multiplier > 1 ? " (×2)" : "")}");
+        ImGui.TextColored(ExpBarBlue, PveRewardLabel(opponent));
         ImGui.Separator();
         var cleared = GetLeagueClears().Contains(opponent.Id);
         if (!cleared) pveChallengeIndex = 0;

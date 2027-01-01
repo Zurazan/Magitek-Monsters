@@ -112,9 +112,8 @@ public sealed partial class MainWindow
         DrawPveTypedTeam("OpponentTeam", lineup?.TeamSpecies ?? opponent.TeamSpecies, opponent.Ace, compact);
         DrawCompanionPanel("MatchupNotes", new Vector2(11, 8) * CompanionScale, () =>
         {
-            var multiplier = InventoryCount("expshare") > 0 ? 2 : 1;
             var bag = opponent.BagLimit is int limit ? $"Bag ×{limit}" : "Unlimited bag";
-            var rewards = $"¥ {opponent.RewardCurrency:N0} · {opponent.RewardExperience * multiplier:N0} EXP{(multiplier > 1 ? " (×2)" : "")} · {bag}";
+            var rewards = $"{PveRewardLabel(opponent)} · {bag}";
             var width = ImGui.GetContentRegionAvail().X;
             var right = ImGui.GetCursorScreenPos().X + width;
             ImGui.PushStyleColor(ImGuiCol.Text, CompanionAccent);
@@ -131,6 +130,13 @@ public sealed partial class MainWindow
             ImGui.PopStyleColor();
             if (!compact) DrawPveTactics(opponent, lineup);
         });
+    }
+
+    private string PveRewardLabel(OpponentDto opponent)
+    {
+        var prize = $"¥ {opponent.RewardCurrency:N0}";
+        if (opponent.RewardExperience <= 0) return prize;
+        return $"{prize} · EXP varies by level{(InventoryCount("expshare") > 0 ? " (×2)" : "")}";
     }
 
     private static void DrawPveTactics(OpponentDto opponent, CircuitLineupDto? lineup = null)
